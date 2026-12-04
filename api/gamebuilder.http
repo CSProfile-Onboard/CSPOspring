@@ -1,0 +1,49 @@
+### GameBuilder Build Helper
+
+This file tests `POST /api/gamebuilder/chat`, the AI chat on the Pages
+GameBuilder workbench (`/gamebuilder/v2/`). Install the **REST Client**
+extension in VS Code to run requests, and select the `local` or `deployed`
+environment.
+
+**Note on Authentication:**
+The application uses cookie-based JWT authentication. Run the `/authenticate`
+request first to receive the `jwt_java_spring` cookie.
+
+### 1. Authentication
+
+# @name login
+POST {{baseUrl}}/authenticate
+Content-Type: application/json
+Accept: application/json
+
+{
+  "uid": "{{adminUid}}",
+  "password": "{{adminPassword}}"
+}
+
+### 2. Ask the Build Helper about a run error
+
+# 200 {"answer": ...}; 400 empty or too long question; 429 within 3 seconds; 503 when Gemini fails
+POST {{baseUrl}}/api/gamebuilder/chat
+Content-Type: application/json
+
+{
+  "question": "My game won't start. What does this error mean?",
+  "workbench": {
+    "gameType": "RPG",
+    "gameName": "Space Quest",
+    "setup": [
+      "Background alien_planet",
+      "Player Hero (chill_guy) at x 0.5, y 0.8",
+      "NPC Bob (chill_guy) at x 0.15, y 0.65, says \"Hello, traveler!\""
+    ],
+    "problems": [],
+    "lastMessage": "Generated code is synced to GAME_RUNNER. Use its Run button to play.",
+    "lastMessageIsError": false,
+    "tutorialStep": null,
+    "codeState": "edited",
+    "code": "import GameEnvBackground from '@assets/js/GameEnginev1.1/essentials/GameEnvBackground.js';\nclass SpaceQuest {\n  constructor(gameEnv) {\n    this.classes = [{ class: Npcc, data: {} }];\n  }\n}",
+    "runError": "Npcc is not defined"
+  },
+  "history": []
+}

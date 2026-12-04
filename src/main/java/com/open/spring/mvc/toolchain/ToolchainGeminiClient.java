@@ -82,14 +82,18 @@ public class ToolchainGeminiClient {
         }
     }
 
-    /** The first non-thought text part; thinking models may put their reasoning in earlier parts. */
+    /**
+     * Every non-thought text part, joined: Gemini may split one answer over several parts,
+     * and thinking models may put their reasoning in earlier ones.
+     */
     private static String readAnswerText(JsonNode response) {
+        StringBuilder text = new StringBuilder();
         for (JsonNode part : response.path("candidates").path(0).path("content").path("parts")) {
             if (!part.path("thought").asBoolean(false) && part.hasNonNull("text")) {
-                return part.path("text").asText("").trim();
+                text.append(part.path("text").asText(""));
             }
         }
-        return "";
+        return text.toString().trim();
     }
 
     private String sendWithRetries(Map<String, Object> requestBody) throws IOException, InterruptedException {

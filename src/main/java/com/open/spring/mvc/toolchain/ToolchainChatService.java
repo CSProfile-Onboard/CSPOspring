@@ -143,7 +143,7 @@ public class ToolchainChatService {
     }
 
     /** Gemini turns, oldest first, ending with the new question; the chat must start with a user turn. */
-    static List<Map<String, Object>> buildContents(List<ToolchainChatApiRestController.TurnRecord> history, String question) {
+    public static List<Map<String, Object>> buildContents(List<ToolchainChatApiRestController.TurnRecord> history, String question) {
         List<ToolchainChatApiRestController.TurnRecord> turns = history == null ? List.of()
                 : history.stream().filter(Objects::nonNull).filter(turn -> turn.text() != null && !turn.text().isBlank()).toList();
         turns = turns.subList(Math.max(0, turns.size() - MAX_HISTORY_TURNS), turns.size());
