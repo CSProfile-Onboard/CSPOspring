@@ -76,6 +76,23 @@ class GameBuilderChatServiceTest {
     }
 
     @Test
+    void thePromptAsksForShortAnswersAndOffersOnlyTheVisualsPagesDraws() {
+        chatService().ask("toby", body("How do I make my player faster?", workbench("const x = 1;")));
+        String rules = instruction();
+
+        assertTrue(rules.contains("1 to 3 sentences"));
+        assertTrue(rules.contains("[[visual:<name>]]"));
+        // Pages draws these names (js/helper-visuals-model.mjs); change both together.
+        List<String> pagesNames = List.of("barrier-curve", "barrier-hidden", "barrier-points", "barrier-wall",
+                "canvas-position", "npc-dialogue", "player-speed", "push-run");
+        assertEquals(pagesNames, GameBuilderChatService.VISUALS.keySet().stream().sorted().toList());
+        for (String name : pagesNames) {
+            assertTrue(rules.contains("  - " + name + ": "), name);
+        }
+        assertFalse(rules.contains("%s"));
+    }
+
+    @Test
     void anAnswerSplitOverSeveralPartsIsJoinedWithoutTheThoughts() {
         response = """
                 {"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},

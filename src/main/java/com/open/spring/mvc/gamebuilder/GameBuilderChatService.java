@@ -29,6 +29,21 @@ public class GameBuilderChatService {
     static final int MAX_CODE_LENGTH = 6000;
     static final int MAX_REPLY_LENGTH = 4000;
 
+    /**
+     * Animated diagrams the page can draw under an answer. Pages lists the same
+     * names in `_projects/systems/gamebuilder/js/helper-visuals-model.mjs`;
+     * change both together. Each value tells Gemini when the picture helps.
+     */
+    static final Map<String, String> VISUALS = Map.of(
+            "player-speed", "how speed changes how fast the player moves",
+            "canvas-position", "x and y positions from 0 to 1 on the canvas",
+            "push-run", "Push copies the panel into the code, Run plays it",
+            "npc-dialogue", "walking up to an NPC shows its greeting",
+            "barrier-wall", "a barrier stops the player",
+            "barrier-points", "clicking points in order draws a barrier",
+            "barrier-curve", "the barrier is a smooth curve through its points",
+            "barrier-hidden", "a hidden barrier still blocks the player");
+
     private static final String BEGIN = "BEGIN GAMEBUILDER WORKBENCH";
     private static final String END = "END GAMEBUILDER WORKBENCH";
 
@@ -58,13 +73,17 @@ public class GameBuilderChatService {
             - If there is a run error or a builder problem and the question is about it,
               explain what it means and how to fix it first.
             - Coach, don't build the game for them. Give a hint or explain the idea first; show
-              a short snippet (at most about 10 lines) only when they ask how or are still stuck.
-              Never rewrite the whole level.
+              a short snippet (at most about 6 lines) only when they ask for code or are still
+              stuck. Never rewrite the whole level.
             - Put code in a fenced block (``` on the line before and after) so the page can show a
               Copy button. Put names the student types exactly (a field, a class, a property) in
               single backticks. Never put plain explanation inside backticks.
-            - Keep it short: at most about 150 words, plain text, no Markdown headings, bold or
-              tables.
+            - Keep it very short: 1 to 3 sentences, at most about 40 words not counting code.
+              Plain text, no lists, Markdown headings, bold or tables.
+            - When one of these pictures would help the student see the idea, put
+              [[visual:<name>]] alone on the last line with its name; otherwise add no tag.
+              Use at most one, and only these names:
+            %s
             - You cannot see the game screen; ask the student to describe what happens if needed.
             - Never ask for or accept passwords, tokens or API keys.
             - For questions unrelated to building their game or JavaScript, say you only help
@@ -114,11 +133,21 @@ public class GameBuilderChatService {
 
         Map<String, Object> request = Map.of(
                 "systemInstruction", Map.of("parts", List.of(Map.of("text",
-                        HELPER_RULES + "\n" + describeWorkbench(body.workbench())))),
+                        helperRules() + "\n" + describeWorkbench(body.workbench())))),
                 "contents", ToolchainChatService.buildContents(body.history(), question),
                 "generationConfig", Map.of("temperature", 0.4));
         String answer = geminiClient.generate(request);
         return answer.length() <= MAX_REPLY_LENGTH ? answer : answer.substring(0, MAX_REPLY_LENGTH) + "...";
+    }
+
+    /** The rules with the visual names listed in a fixed order, so the prompt is the same every time. */
+    static String helperRules() {
+        StringBuilder names = new StringBuilder();
+        VISUALS.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(entry -> names.append("  - ").append(entry.getKey())
+                        .append(": ").append(entry.getValue()).append('\n'));
+        return HELPER_RULES.formatted(names.toString().stripTrailing());
     }
 
     private void enforceCooldown(String uid) {
