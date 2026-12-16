@@ -32,6 +32,7 @@ import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -264,13 +265,13 @@ class UiBuilderApiHttpTest {
         mvc.perform(fromPages(post("/api/ui-builder/pages/" + id + "/visibility")).principal(niko)
                         .content("{\"visibility\": \"PUBLIC\", \"publishedVersion\": 0}"))
                 .andExpect(status().isConflict())
-                .andExpect(content().json("{\"error\": \"published_changed\", \"publishedVersion\": 1}", true));
+                .andExpect(content().json("{\"error\": \"published_changed\", \"publishedVersion\": 1}", JsonCompareMode.STRICT));
         mvc.perform(fromPages(post("/api/ui-builder/pages/" + id + "/unpublish")).principal(hop)).andExpect(status().isOk());
         // Unpublished since the review: not published, as a page never published is, not published again.
         mvc.perform(fromPages(post("/api/ui-builder/pages/" + id + "/visibility")).principal(niko)
                         .content("{\"visibility\": \"PUBLIC\", \"publishedVersion\": 1}"))
                 .andExpect(status().isConflict())
-                .andExpect(content().json("{\"error\": \"not_published\"}", true));
+                .andExpect(content().json("{\"error\": \"not_published\"}", JsonCompareMode.STRICT));
     }
 
     @Test
@@ -298,7 +299,7 @@ class UiBuilderApiHttpTest {
         mvc.perform(fromPages(put("/api/ui-builder/pages/" + id)).principal(hop).content(json.writeValueAsString(save)))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().json("{\"error\": \"invalid_spec\","
-                        + " \"details\": [{\"nodeId\": \"page\", \"field\": \"image\", \"key\": \"too_long\"}]}", true));
+                        + " \"details\": [{\"nodeId\": \"page\", \"field\": \"image\", \"key\": \"too_long\"}]}", JsonCompareMode.STRICT));
     }
 
     @Test
@@ -308,7 +309,7 @@ class UiBuilderApiHttpTest {
 
         mvc.perform(fromPages(post("/api/ui-builder/pages")).principal(hop).content(createBody("Two")))
                 .andExpect(status().isConflict())
-                .andExpect(content().json("{\"error\": \"too_many_pages\", \"max\": 1}", true));
+                .andExpect(content().json("{\"error\": \"too_many_pages\", \"max\": 1}", JsonCompareMode.STRICT));
     }
 
     @Test
@@ -379,7 +380,7 @@ class UiBuilderApiHttpTest {
 
         mvc.perform(fromPages(post("/api/ui-builder/pages/" + id + "/lease")).principal(hop))
                 .andExpect(status().isOk())
-                .andExpect(content().json("{\"holderName\": \"Hop Student\", \"expiresAt\": " + expires + ", \"mine\": true}", true));
+                .andExpect(content().json("{\"holderName\": \"Hop Student\", \"expiresAt\": " + expires + ", \"mine\": true}", JsonCompareMode.STRICT));
         mvc.perform(fromPages(post("/api/ui-builder/pages/" + id + "/lease/take")).principal(niko))
                 .andExpect(jsonPath("$.holderName").value("Niko Teacher"))
                 .andExpect(jsonPath("$.mine").value(true));
@@ -401,9 +402,9 @@ class UiBuilderApiHttpTest {
                 .andExpect(jsonPath("$.spec.page.title").value("Flood Watch"));
 
         mvc.perform(fromPages(get("/api/ui-builder/slug-available")).principal(hop).param("slug", "admin"))
-                .andExpect(content().json("{\"slug\": \"admin\", \"available\": false, \"reason\": \"reserved\"}", true));
+                .andExpect(content().json("{\"slug\": \"admin\", \"available\": false, \"reason\": \"reserved\"}", JsonCompareMode.STRICT));
         mvc.perform(fromPages(get("/api/ui-builder/slug-available")).principal(hop).param("slug", "flood-watch"))
-                .andExpect(content().json("{\"slug\": \"flood-watch\", \"available\": true}", true));
+                .andExpect(content().json("{\"slug\": \"flood-watch\", \"available\": true}", JsonCompareMode.STRICT));
 
         mvc.perform(fromPages(post("/api/ui-builder/pages/" + id + "/publish")).principal(hop)
                 .content("{\"version\": 0, \"slug\": \"flood-watch\"}")).andExpect(status().isOk());
@@ -413,7 +414,7 @@ class UiBuilderApiHttpTest {
         mvc.perform(fromPages(post("/api/ui-builder/pages/visibility/bulk")).principal(niko)
                         .content("{\"course\": \"csp\"}"))
                 .andExpect(status().isOk())
-                .andExpect(content().json("{\"updated\": 1}", true));
+                .andExpect(content().json("{\"updated\": 1}", JsonCompareMode.STRICT));
     }
 
     @Test
@@ -429,7 +430,7 @@ class UiBuilderApiHttpTest {
 
         mvc.perform(fromPages(get("/api/ui-builder/published/flood-watch/members/b-members01")).principal(ada))
                 .andExpect(status().isOk())
-                .andExpect(content().json("[{\"name\": \"Ada Student\"}, {\"name\": \"Hop Student\"}]", true));
+                .andExpect(content().json("[{\"name\": \"Ada Student\"}, {\"name\": \"Hop Student\"}]", JsonCompareMode.STRICT));
         mvc.perform(fromPages(post("/api/ui-builder/published/flood-watch/message-owner")).principal(ada))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.conversationId").value(100));

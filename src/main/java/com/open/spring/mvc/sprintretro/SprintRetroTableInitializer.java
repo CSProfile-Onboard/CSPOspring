@@ -1,5 +1,7 @@
 package com.open.spring.mvc.sprintretro;
 
+import java.util.Map;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationRunner;
@@ -14,7 +16,8 @@ import lombok.RequiredArgsConstructor;
 /**
  * Initializes the sprint_retro table for databases managed with ddl-auto=none.
  *
- * It is a fallback: an existing table is never changed. The columns match the schema
+ * It is a fallback: an existing table only gains the columns added since it was created
+ * (LATER_COLUMNS), and nothing is ever dropped or retyped. The columns match the schema
  * Hibernate generates for SprintRetroEntity; the identity and timestamp types differ between
  * SQLite and MySQL, so they are chosen from the database product name.
  */
@@ -25,6 +28,9 @@ public class SprintRetroTableInitializer {
     static final String TABLE = "sprint_retro";
 
     private static final Logger logger = LoggerFactory.getLogger(SprintRetroTableInitializer.class);
+
+    /** Columns added after the table first shipped; each is added when missing. */
+    static final Map<String, String> LATER_COLUMNS = Map.of("course", "VARCHAR(20)", "deleted", "BOOLEAN");
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -44,10 +50,20 @@ public class SprintRetroTableInitializer {
                     + "name VARCHAR(100) NOT NULL, "
                     + "start_date DATE NOT NULL, "
                     + "end_date DATE, "
+                    + "course VARCHAR(20), "
                     + "created_by BIGINT, "
-                    + "created_at " + timestamp + " NOT NULL)");
+                    + "created_at " + timestamp + " NOT NULL, "
+                    + "deleted BOOLEAN)");
         } catch (DataAccessException e) {
             logger.warn("Could not create the {} table: {}", TABLE, e.getMessage());
+        }
+        for (Map.Entry<String, String> column : LATER_COLUMNS.entrySet()) {
+            try {
+                jdbcTemplate.execute("ALTER TABLE " + TABLE + " ADD COLUMN " + column.getKey() + " " + column.getValue());
+                logger.info("Added the {} column to {}", column.getKey(), TABLE);
+            } catch (DataAccessException e) {
+                // Already there.
+            }
         }
     }
 

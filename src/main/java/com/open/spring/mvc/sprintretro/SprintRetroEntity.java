@@ -19,9 +19,10 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * A sprint a teacher opened for reflection. Every student reflects on it with the Ground 0
- * evaluation items in SprintRetroTemplate; sprints are ordered by start date so a student's
- * reflections read as a year of growth.
+ * A sprint a teacher opened for reflection. Students reflect on it with the Ground 0 evaluation
+ * items in SprintRetroTemplate; sprints are ordered by start date so a student's reflections read
+ * as a year of growth. A sprint with a course is for that class only (one of courses.class-groups,
+ * such as CSA); a sprint without one is for every class.
  */
 @Data
 @NoArgsConstructor
@@ -39,6 +40,10 @@ public class SprintRetroEntity {
     @Column(nullable = false)
     private LocalDate startDate;
 
+    /** The class this sprint is for, such as CSA; null for every class. */
+    @Column(length = 20)
+    private String course;
+
     private LocalDate endDate;
 
     /** The teacher or admin who created the sprint. */
@@ -49,4 +54,10 @@ public class SprintRetroEntity {
 
     @Column(nullable = false)
     private LocalDateTime createdAt;
+
+    /**
+     * True once a teacher deleted the sprint. The row stays so the school calendar sync does not
+     * add the sprint back; null, as on rows older than the column, means not deleted.
+     */
+    private Boolean deleted;
 }

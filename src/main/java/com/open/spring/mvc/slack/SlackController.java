@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.client.RestTemplate;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.open.spring.mvc.calendar.CalendarEventApiRestController;
 
@@ -64,7 +65,7 @@ public class SlackController {
                 String messageContent = objectMapper.writeValueAsString(messageEvent);
     
                 // Mapping the message's content to key-value pairs
-                Map<String, String> messageData = objectMapper.readValue(messageContent, Map.class);
+                Map<String, String> messageData = objectMapper.readValue(messageContent, new TypeReference<>() {});
     
                 // UPDATED: Using slackService instead of messageService
                 // Saving message to DB

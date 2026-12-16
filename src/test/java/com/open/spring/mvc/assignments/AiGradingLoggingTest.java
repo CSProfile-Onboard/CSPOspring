@@ -45,8 +45,7 @@ class AiGradingLoggingTest {
         MDC.put("aiSubmissionId", "previous-context");
         try (var logs = new Capture(AssignmentAiGradingService.class)) {
             assertEquals("failed", grader.grade(submission).status());
-            assertTrue(logs.output().contains("submission=152 reason=invalid_grading_result"));
-            assertTrue(logs.output().contains("qualityValid=false"));
+            assertTrue(logs.output().contains("submission=152 reason=invalid_six_band_assessment"));
             assertTrue(logs.output().contains("status=failed"));
             assertFalse(logs.output().contains("PRIVATE_"));
             assertEquals("previous-context", MDC.get("aiSubmissionId"));

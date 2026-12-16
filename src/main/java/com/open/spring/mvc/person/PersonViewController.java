@@ -1,5 +1,6 @@
 package com.open.spring.mvc.person;
 
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -8,22 +9,25 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 
+import com.open.spring.mvc.groups.CapstoneMentorGroups;
 import com.open.spring.mvc.person.Email.Email;
 import com.open.spring.mvc.person.Email.ResetCode;
 import com.open.spring.mvc.person.Email.VerificationCode;
 import com.open.spring.mvc.person.HttpRequest.HttpSender;
+import com.open.spring.security.ActiveSessions;
 
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.session.SessionInformation;
-import org.springframework.security.core.session.SessionRegistry;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.validation.BindingResult;
+import org.springframework.web.bind.WebDataBinder;
+import org.springframework.web.bind.annotation.InitBinder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -56,11 +60,18 @@ public class PersonViewController {
     private PasswordEncoder passwordEncoder;
 
     @Autowired
-    private SessionRegistry sessionRegistry;
+    private ActiveSessions activeSessions;
 
     // application.properties default, overridden by DEFAULT_PASSWORD in .env
     @Value("${person.default-password}")
     private String defaultPassword;
+
+    @Value("${pages.site.url:https://pages.opencodingsociety.com}")
+    private String pagesSiteUrl;
+
+    // A provider, so this controller also starts where there are no group beans (test slices).
+    @Autowired
+    private ObjectProvider<CapstoneMentorGroups> capstoneMentorGroups;
 
     //@Autowired
     //private PersonJpaRepository find;
@@ -87,6 +98,10 @@ public class PersonViewController {
             Person person = repository.getByUid(userDetails.getUsername());  // Fetch the person by email
             List<Person> list = Collections.singletonList(person);  // Create a single element list
             model.addAttribute("list", list);  // Add the list to the model for the view 
+        }
+        if (isCapstoneDecider(authentication)) {
+            model.addAttribute("capstoneRequests", repository.pendingCapstoneRequests());
+            model.addAttribute("capstonePagesUrl", pagesSiteUrl);
         }
         return "person/read";  // Return the template for displaying persons
     }
@@ -116,6 +131,14 @@ public class PersonViewController {
     }
 
 
+    /** The fields of the sign-up form. */
+    static final List<String> SIGNUP_FIELDS = List.of("email", "kasmServerNeeded", "name", "password", "sid", "uid");
+
+    @InitBinder("person")
+    public void limitSignupFields(WebDataBinder binder) {
+        binder.setAllowedFields(SIGNUP_FIELDS.toArray(String[]::new));
+    }
+
     /* Gathers the attributes filled out in the form, tests for and retrieves validation error
     @param - Person object with @Valid
     @param - BindingResult object
@@ -126,12 +149,10 @@ public class PersonViewController {
         if (bindingResult.hasErrors()) {
             return "person/create";
         }
+        person.setRoles(new ArrayList<>());
         repository.save(person);
+        repository.addRoleToPerson(person.getUid(), "ROLE_STUDENT");
 
-        if (!(person.hasRole("ROLE_ADMIN") || person.hasRole("ROLE_TEACHER"))) {
-            repository.addRoleToPerson(person.getUid(), "ROLE_STUDENT");
-        }
-        
         // Redirect to next step
         return "redirect:/mvc/person/read";
     }
@@ -489,6 +510,67 @@ public class PersonViewController {
         return "person/resetCheck";
     }
 
+    // JSON plus the custom header forces a CORS preflight, because this chain has CSRF disabled
+    // and its session cookie is SameSite=None: a plain cross-site form cannot reach these.
+    @PostMapping(value = "/capstones/{personId}/approve", consumes = MediaType.APPLICATION_JSON_VALUE, headers = "X-Origin=client")
+    public ResponseEntity<Object> approveCapstone(@PathVariable Long personId, @RequestBody java.util.Map<String, String> body,
+                                                  Authentication authentication) {
+        return decideCapstone(personId, body.get("project"), authentication, true);
+    }
+
+    @PostMapping(value = "/capstones/{personId}/deny", consumes = MediaType.APPLICATION_JSON_VALUE, headers = "X-Origin=client")
+    public ResponseEntity<Object> denyCapstone(@PathVariable Long personId, @RequestBody java.util.Map<String, String> body,
+                                               Authentication authentication) {
+        return decideCapstone(personId, body.get("project"), authentication, false);
+    }
+
+    private ResponseEntity<Object> decideCapstone(Long personId, String project, Authentication authentication, boolean approve) {
+        if (!isCapstoneDecider(authentication)) {
+            return new ResponseEntity<>(HttpStatus.FORBIDDEN);
+        }
+        try {
+            repository.decideCapstoneRequest(personId, project, authentication.getName(), approve);
+            return approve ? addToTeamChat(personId, project, authentication.getName()) : ResponseEntity.ok().build();
+        } catch (IllegalArgumentException invalid) {
+            return ResponseEntity.badRequest().body(java.util.Map.of("message", invalid.getMessage()));
+        } catch (IllegalStateException refused) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(java.util.Map.of("message", refused.getMessage()));
+        } catch (org.springframework.dao.ConcurrencyFailureException overlap) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(java.util.Map.of("message", "Another change was saving at the same time. Try again."));
+        }
+    }
+
+    /**
+     * After an approval: puts the mentor in their project's group chat. The approval is already saved and stands
+     * whatever happens here, so a problem is an answer with a warning for the teacher, never an error.
+     */
+    private ResponseEntity<Object> addToTeamChat(Long personId, String project, String deciderUid) {
+        CapstoneMentorGroups chats = capstoneMentorGroups.getIfAvailable();
+        if (chats == null) {
+            return ResponseEntity.ok().build();
+        }
+        try {
+            CapstoneMentorGroups.Outcome outcome = chats.addApprovedMentor(personId, project, deciderUid);
+            java.util.Map<String, Object> answer = new java.util.LinkedHashMap<>();
+            answer.put("groupChat", outcome.status().name().toLowerCase(java.util.Locale.ROOT));
+            answer.put("group", outcome.group());
+            if (outcome.warning() != null) {
+                answer.put("warning", "Approved. " + outcome.warning());
+            }
+            return ResponseEntity.ok(answer);
+        } catch (RuntimeException failed) {
+            logger.warn("Capstone mentor not added to a chat group (project={}): {}", project, failed.toString());
+            return ResponseEntity.ok(java.util.Map.of("groupChat", "not_added",
+                    "warning", "Approved, but the mentor could not be added to the team chat. Add them in Messages."));
+        }
+    }
+
+    private boolean isCapstoneDecider(Authentication authentication) {
+        return authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(granted -> "ROLE_ADMIN".equals(granted.getAuthority()) || "ROLE_TEACHER".equals(granted.getAuthority()));
+    }
+
     @PostMapping("/reset/admin/{id}")
     public ResponseEntity<Object> adminResetPassword(@PathVariable Long id, Authentication authentication) {
         // Only admins can use this endpoint
@@ -648,27 +730,9 @@ public class PersonViewController {
         // resets invalidated JWTs (tokenVersion) but not this session-based auth path. The
         // requesting browser itself gets an explicit /logout call from the frontend on
         // success (see support.md) since that's the only way to also clear its cookies.
-        invalidateActiveSessions(personToReset.getUid());
+        activeSessions.expire(personToReset.getUid());
 
         return new ResponseEntity<Object>(HttpStatus.OK);
-    }
-
-    // Marks every SessionRegistry-tracked HttpSession for this uid as expired. Expiry isn't
-    // instant server-side destruction -- ConcurrentSessionFilter enforces it the next time
-    // that session is used, which is sufficient: the account is unusable via the old session
-    // from that point on, matching what a real logout accomplishes.
-    private void invalidateActiveSessions(String uid) {
-        for (Object principal : sessionRegistry.getAllPrincipals()) {
-            String principalUid = (principal instanceof UserDetails userDetails)
-                ? userDetails.getUsername()
-                : String.valueOf(principal);
-            if (!uid.equals(principalUid)) {
-                continue;
-            }
-            for (SessionInformation sessionInformation : sessionRegistry.getAllSessions(principal, false)) {
-                sessionInformation.expireNow();
-            }
-        }
     }
 
 ///////////////////////////////////////////////////////////////////////////////////////////

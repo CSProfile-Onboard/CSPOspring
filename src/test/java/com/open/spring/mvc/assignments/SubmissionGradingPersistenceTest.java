@@ -4,8 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -178,6 +178,42 @@ class SubmissionGradingPersistenceTest {
             assertTrue(release.await(10, TimeUnit.SECONDS), "test never released the AI");
             return result;
         });
+    }
+
+    @Test
+    void overnightGpuFailureUsesPersonalKeysAndPersistsValidatedWeightedBand() throws Exception {
+        gradingService.revise(submission, Map.of("type", "text", "text", "Completed student work"), hop);
+        assignment.setHackWeights("[{\"hack\":\"Hack #1\",\"weight\":60},{\"hack\":\"Hack #2\",\"weight\":40}]");
+        jdbcTemplate.update("UPDATE assignment SET hack_weights = ? WHERE id = ?",
+            assignment.getHackWeights(), assignment.getId());
+        var work = fresh();
+        var house = mock(com.open.spring.mvc.aiconnections.AiHouseModelClient.class);
+        var keys = mock(com.open.spring.mvc.aiconnections.AiConnectionService.class);
+        var client = mock(com.open.spring.mvc.aiconnections.AiProviderClient.class);
+        var gemini = com.open.spring.mvc.aiconnections.AiProvider.gemini;
+        var groq = com.open.spring.mvc.aiconnections.AiProvider.groq;
+        when(house.generate(anyString())).thenThrow(new com.open.spring.mvc.aiconnections.AiProviderFailure(true, "GPU unavailable"));
+        when(client.isConfigured(any())).thenReturn(true);
+        when(keys.credential(hop.getId(), gemini)).thenReturn(java.util.Optional.of("fake-gemini"));
+        when(keys.credential(hop.getId(), groq)).thenReturn(java.util.Optional.of("fake-groq"));
+        when(client.generate(eq(gemini), eq("fake-gemini"), anyString(), eq(2)))
+            .thenThrow(new com.open.spring.mvc.aiconnections.AiProviderFailure(true, "quota", 402));
+        when(client.generate(eq(groq), eq("fake-groq"), anyString(), eq(2))).thenReturn(SixBandGradingFixtures.twoHacks());
+        var router = new com.open.spring.mvc.aiconnections.AiGradingRouter(keys, client, house, "", "");
+        var realGrader = new AssignmentAiGradingService(new ObjectMapper(),
+            mock(com.open.spring.mvc.S3uploads.FileHandler.class), router, "https://example.test", "", "");
+        var result = realGrader.grade(work, true);
+        assertEquals("graded", result.status());
+        assertEquals(0.85, result.grade());
+        assertEquals(GradingOutcome.AI_GRADE_APPLIED,
+            gradingService.recordAiGrade(work.getId(), work.getRevision(), result).outcome());
+        assertEquals(0.85, fresh().getGrade());
+        assertEquals(0.85, fresh().getAiGrade());
+        assertTrue(fresh().getFeedback().contains("Weighted Work Attempted: 100.0%"));
+        assertTrue(fresh().getFeedback().contains("Weighted Score: 81.0%"));
+        assertTrue(fresh().getFeedback().contains("Understanding:"));
+        assertTrue(fresh().getAiSummary().contains("Hack #1"));
+        assertEquals("Completed student work", fresh().getContent().get("text"));
     }
 
     // ---- ordinary saves ----

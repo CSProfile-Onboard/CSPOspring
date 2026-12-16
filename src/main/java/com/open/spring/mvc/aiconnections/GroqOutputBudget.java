@@ -6,9 +6,10 @@ public record GroqOutputBudget(int maxCompletionTokens, boolean compact) {
 
     public static GroqOutputBudget forHackCount(int hackCount) {
         if (hackCount < 0) throw new IllegalArgumentException("Hack count cannot be negative");
-        long normal = 384L + 64L * hackCount;
+        long components = Math.max(1, hackCount);
+        long normal = 512L + 96L * components;
         if (normal <= CEILING) return new GroqOutputBudget((int) normal, false);
-        long compressed = 256L + 32L * hackCount;
+        long compressed = 384L + 48L * components;
         return new GroqOutputBudget(compressed <= CEILING ? (int) compressed : 0, true);
     }
 

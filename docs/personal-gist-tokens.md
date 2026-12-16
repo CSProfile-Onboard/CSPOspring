@@ -33,6 +33,25 @@ The local backend returns JSON 401 for anonymous connection requests.
 The user reported successful local connection and submission testing. Live
 two-user ownership verification and production acceptance remain separate checks.
 
+## Lesson Builder files (`/api/lesson-files`)
+
+The Lesson Builder editor in Pages opens and saves lessons in the student's own fork
+with the same stored token; the token never reaches the browser.
+`GET /fork?repo=pages` checks that `<github login>/<repo>` is a fork of
+Open-Coding-Society/pages and lists its branches; `GET /lessons?repo&branch` lists
+the branch's lesson files; `GET /file?repo&branch&path` returns `{path, sha, content}`;
+`PUT /file` with `{repo, branch, path, content, sha, message}` commits one file. The
+owner is always the login saved with the token, never a request value. Paths must
+be `_projects/<category>/<project>/(notebooks|docs)/<name>.(ipynb|md)`, so the token
+can't change workflows or config through this API. A save sends the sha the student
+opened: if the file changed on GitHub since, GitHub answers 409 and the editor
+offers to reopen or save under another name. Without a sha it only creates, and an
+existing file answers `LESSON_FILE_EXISTS`. Saving needs Contents write on the fork
+(fine-grained) or `public_repo` (classic); a gist-only token can read but its save
+answers `LESSON_PERMISSION_REQUIRED` with how to replace it. `PUT` needs the same
+trusted Origin and `X-Origin: client`. Tests: `LessonFileRulesTest`,
+`GitHubContentsClientTest`, `LessonFileServiceTest`, `PermissionsPolicyTest`.
+
 ## Local worktree setup
 
 Keep feature worktrees in a persistent directory, not `/tmp`. Ignored configuration,

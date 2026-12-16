@@ -1,5 +1,6 @@
 package com.open.spring.mvc.assignments;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -58,6 +59,9 @@ public class AssignmentSubmissionViewController {
 
     @Autowired
     private CourseGroupProperties courseGroupProperties;
+
+    @Autowired
+    private AssignmentSubmissionHistoryService historyService;
 
     /**
      * Get all submissions for current user (or all if admin)
@@ -198,6 +202,7 @@ public class AssignmentSubmissionViewController {
         List<AssignmentSubmission> submissions = AssignmentSubmissionHistoryService.latestOnly(allRows);
         Map<Long, List<String>> courseCodesByPersonId = loadCourseCodesByPersonId(submissions);
         List<String> canonicalCourses = courseGroupProperties.getGroupNames();
+        Map<Long, LocalDateTime> submittedAt = historyService.currentSubmittedAt(submissions);
         List<SubmissionListDTO> dtos = new ArrayList<>();
 
         for (AssignmentSubmission submission : submissions) {
@@ -206,7 +211,9 @@ public class AssignmentSubmissionViewController {
                     submission.getSubmitter(), courseCodesByPersonId, canonicalCourses);
                 List<String> assignmentCourses = assignmentCourseSyncService.courseCodesOf(
                     submission.getAssignment());
-                dtos.add(SubmissionListDTO.from(submission, submitterCourses, assignmentCourses));
+                SubmissionListDTO dto = SubmissionListDTO.from(submission, submitterCourses, assignmentCourses);
+                dto.submittedAt = submittedAt.get(submission.getId());
+                dtos.add(dto);
             } catch (Exception e) {
                 logger.error("Error converting submission {} to DTO", submission.getId(), e);
                 dtos.add(SubmissionListDTO.createFallback(submission));
@@ -319,6 +326,8 @@ public class AssignmentSubmissionViewController {
         private String aiSummary;
         private Integer qualityScore;
         private SubmissionGradingState grading;
+        // When the current revision was submitted; null when the history doesn't record it.
+        private LocalDateTime submittedAt;
 
         // Private constructor for factory use
         private SubmissionListDTO() {}
@@ -465,6 +474,7 @@ public class AssignmentSubmissionViewController {
         public String getAiSummary() { return aiSummary; }
         public Integer getQualityScore() { return qualityScore; }
         public SubmissionGradingState getGrading() { return grading; }
+        public LocalDateTime getSubmittedAt() { return submittedAt; }
     }
 
     /**

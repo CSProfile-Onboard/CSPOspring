@@ -32,6 +32,17 @@ public class GistConnectionService {
         return status(authentication);
     }
     public void disconnect(Authentication authentication) { connections.delete(personId(authentication)); }
+    /** The caller's stored token and GitHub login, for GitHub calls Spring makes for them. Never sent to a client. */
+    public record GitHubAccess(String token, String githubUsername) {
+        @Override public String toString() { return "GitHubAccess[githubUsername=" + githubUsername + "]"; }
+    }
+    /** Reads the caller's own connection, so other features (Lesson Builder files) reuse the token they already saved. */
+    public GitHubAccess access(Authentication authentication, String missingMessage) {
+        long id = personId(authentication);
+        cipher.requireAvailable();
+        var row = connections.find(id).orElseThrow(() -> new GistException(409, "GIST_CONNECTION_REQUIRED", missingMessage));
+        return new GitHubAccess(cipher.decrypt(id, row.ciphertext()), row.githubUsername());
+    }
     public String create(Authentication authentication, Map<String, Object> body) {
         long id = personId(authentication);
         cipher.requireAvailable();

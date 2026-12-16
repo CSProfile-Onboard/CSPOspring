@@ -3,6 +3,7 @@ package com.open.spring.mvc.person.HttpRequest;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.URI;
 import java.net.URL;
 import java.util.HashMap;
 import java.util.Map;
@@ -14,7 +15,7 @@ public class HttpSender{
     public static Map<String,String> sendRequest(String location,String requestMethod, Map<String,String> requestHeaders){
         try {
             
-            URL url = new URL(location);
+            URL url = URI.create(location).toURL();
 
             try{
                 HttpURLConnection connection = (HttpURLConnection)url.openConnection();
@@ -66,7 +67,7 @@ public class HttpSender{
                 return response;
             }
             
-        } catch (MalformedURLException e) {
+        } catch (MalformedURLException | IllegalArgumentException e) {
             e.printStackTrace();
 
             HashMap<String,String> response = new HashMap<String,String>(2);

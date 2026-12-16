@@ -1,0 +1,35 @@
+### Similarity Scan API Tests
+
+Runs a teacher's similarity scan of one assignment with the VS Code REST Client. See
+docs/similarity-scan.md. Select the `local` or `deployed` environment; `baseUrl`, `adminUid`
+and `adminPassword` are the variables `toolchain.http` uses. Also set `assignmentId` (an
+assignment with at least two submissions) and `pagesOrigin` (an origin in the CORS list, such as
+http://127.0.0.1:4500) in the Git-ignored `.vscode/settings.json`. The scan asks the AI through
+the grading path, so it needs a house model (such as the OCS Intelligence preset) or an AI key
+that grading can use; no key is sent here.
+
+### 1. Sign in as a teacher
+
+POST {{baseUrl}}/authenticate
+Content-Type: application/json
+
+{
+  "uid": "{{adminUid}}",
+  "password": "{{adminPassword}}"
+}
+
+### 2. Start a scan: 202 {"scanId", "status": "RUNNING"}; 409 SCAN_RUNNING
+
+# @name scan
+POST {{baseUrl}}/api/assignments/{{assignmentId}}/similarity/scan
+Origin: {{pagesOrigin}}
+X-Origin: client
+
+### 3. Read the latest scan; repeat until status is DONE or FAILED
+
+# @name latest
+GET {{baseUrl}}/api/assignments/{{assignmentId}}/similarity
+
+### 4. Compare the first flagged pair (needs at least one flag)
+
+GET {{baseUrl}}/api/assignments/{{assignmentId}}/similarity/pairs/{{latest.response.body.$.flags[0].flagId}}

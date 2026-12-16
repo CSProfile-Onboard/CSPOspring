@@ -35,7 +35,7 @@ class UiBuilderSpecRulesTest {
     /** Every block type in the design's registry: content, talk and plan, and your project. */
     private static final Set<String> EVERY_BLOCK = Set.of(
             "hero", "heading", "text", "image", "video", "buttons", "card", "callout", "keypoints", "checklist",
-            "stats", "table", "link_cards", "team", "code", "divider",
+            "stats", "table", "link_cards", "team", "code", "code_runner", "divider", "quote", "timeline", "faq",
             "chat", "members", "message_me", "kanban", "feedback", "announcements", "calendar",
             "api_data", "embed");
 
@@ -630,7 +630,7 @@ class UiBuilderSpecRulesTest {
         ObjectNode published = rules.stripHidden(page);
 
         assertEquals(4, published.get("sections").size());
-        assertEquals(7, published.at("/sections/0/cells/0/blocks").size());
+        assertEquals(11, published.at("/sections/0/cells/0/blocks").size());
         assertFalse(published.toString().contains("b-text01"));
         assertFalse(published.toString().contains("s-halves01"));
         assertEquals(5, page.get("sections").size(), "the draft keeps everything");

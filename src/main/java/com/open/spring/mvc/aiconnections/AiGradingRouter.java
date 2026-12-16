@@ -5,6 +5,7 @@ import java.util.Set;
 import org.slf4j.LoggerFactory;
 import org.slf4j.Logger;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import com.open.spring.mvc.groups.Submitter;
@@ -18,11 +19,48 @@ public class AiGradingRouter {
     private final String systemGeminiKey;
     private final String systemGroqKey;
 
-    public AiGradingRouter(AiConnectionService connections, AiProviderClient client,
+    private final AiHouseModelClient house;
+
+    @Autowired
+    public AiGradingRouter(AiConnectionService connections, AiProviderClient client, AiHouseModelClient house,
             @Value("${gemini.api.key:}") String systemGeminiKey,
             @Value("${groq.api.key:${GROQ_API_KEY:}}") String systemGroqKey) {
-        this.connections = connections; this.client = client;
+        this.connections = connections; this.client = client; this.house = house;
         this.systemGeminiKey = systemGeminiKey; this.systemGroqKey = systemGroqKey;
+    }
+    /** Without a house model client, overnight grading uses the ordinary credential cascade. */
+    public AiGradingRouter(AiConnectionService connections, AiProviderClient client,
+            String systemGeminiKey, String systemGroqKey) {
+        this(connections, client, null, systemGeminiKey, systemGroqKey);
+    }
+    /** Overnight grading prefers the house model, then uses the ordinary credential cascade. */
+    public String generateOvernight(String prompt) {
+        return generateOvernight(prompt, null, 0);
+    }
+    public String generateOvernight(String prompt, Submitter submitter, int hackCount) {
+        if (house != null) {
+            long started = System.nanoTime();
+            try {
+                logger.info("AI provider request started submission={} source=house", MDC.get("aiSubmissionId"));
+                AiHouseModelClient.Reply reply = house.generate(prompt);
+                logger.info("AI provider response received submission={} source=house model={} elapsedMs={}; grade validation follows",
+                    MDC.get("aiSubmissionId"), reply.model(), (System.nanoTime() - started) / 1_000_000);
+                return reply.text();
+            } catch (AiProviderFailure e) {
+                logger.warn("AI house attempt failed submission={} httpStatus={} fallback={}",
+                    MDC.get("aiSubmissionId"), e.getHttpStatus(), e.isOperational());
+                if (!e.isOperational()) throw e;
+            }
+        }
+        return generate(prompt, submitter, hackCount);
+    }
+    /**
+     * Background AI work other than grading, such as similarity scans: the same order as overnight
+     * grading. The house model (OCS Intelligence, when an admin points it there) goes first, then the
+     * person's own keys, then the school's. Throws AiProviderFailure when none of them answers.
+     */
+    public String generateInBackground(String prompt, Submitter submitter) {
+        return generateOvernight(prompt, submitter, 0);
     }
     public String generate(String prompt, Submitter submitter) {
         return generate(prompt, submitter, 0);
@@ -48,6 +86,43 @@ public class AiGradingRouter {
         logger.warn("AI grading exhausted credentials submission={}; submission remains available for review.", MDC.get("aiSubmissionId"));
         throw new AiProviderFailure(true,
             "No configured AI credential could complete grading. Your submission remains saved for review.");
+    }
+    /**
+     * Help a person asks for while they wait, such as Lesson Builder hints: their own keys first, then
+     * the house model (OCS Intelligence, when an admin points it there), then the school's keys. Their
+     * own keys go first so a busy house model doesn't slow down someone who brought a key.
+     * Throws AiProviderFailure when none of them answers.
+     */
+    public String generateForPerson(String prompt, Submitter submitter) {
+        Set<String> attempted = new HashSet<>();
+        if (submitter instanceof Person person && person.getId() != null) {
+            for (AiProvider provider : AiProvider.values()) {
+                if (!client.isConfigured(provider)) continue;
+                String key = connections.credential(person.getId(), provider).orElse(null);
+                String output = attempt(provider, key, prompt, "personal", attempted, 0);
+                if (output != null) return output;
+            }
+        }
+        if (house != null) {
+            long started = System.nanoTime();
+            try {
+                logger.info("AI provider request started submission={} source=house", MDC.get("aiSubmissionId"));
+                AiHouseModelClient.Reply reply = house.generate(prompt);
+                logger.info("AI provider response received submission={} source=house model={} elapsedMs={}",
+                    MDC.get("aiSubmissionId"), reply.model(), (System.nanoTime() - started) / 1_000_000);
+                return reply.text();
+            } catch (AiProviderFailure e) {
+                logger.warn("AI house attempt failed submission={} httpStatus={} fallback={}",
+                    MDC.get("aiSubmissionId"), e.getHttpStatus(), e.isOperational());
+                if (!e.isOperational()) throw e;
+            }
+        }
+        String output = attempt(AiProvider.gemini, systemGeminiKey, prompt, "system", attempted, 0);
+        if (output != null) return output;
+        output = attempt(AiProvider.groq, systemGroqKey, prompt, "system", attempted, 0);
+        if (output != null) return output;
+        logger.warn("AI help exhausted credentials submission={}", MDC.get("aiSubmissionId"));
+        throw new AiProviderFailure(true, "No configured AI credential could answer.");
     }
     private String attempt(AiProvider provider, String key, String prompt, String source, Set<String> attempted, int hackCount) {
         String submissionId = MDC.get("aiSubmissionId");

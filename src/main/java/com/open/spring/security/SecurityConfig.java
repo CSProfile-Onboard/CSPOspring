@@ -100,6 +100,10 @@ public class SecurityConfig {
                         // Admin-only writes are listed FIRST: rules are first-match-wins, and a
                         // method-less permitAll on /api/person/create would otherwise also permit
                         // DELETE and PUT on that path, shadowing the ROLE_ADMIN rules below.
+                        // Capstone mentoring comes first so a mentor's own PUT and DELETE are not caught by
+                        // the Admin-only rules below. Only these paths change; the public read is names only.
+                        .requestMatchers(HttpMethod.GET, "/api/person/capstones/mentors").permitAll()
+                        .requestMatchers("/api/person/capstones", "/api/person/capstones/**").hasAuthority("ROLE_MENTOR")
                         .requestMatchers(HttpMethod.DELETE, "/api/person/**").hasAuthority("ROLE_ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/person/**").hasAuthority("ROLE_ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/person/create").permitAll()
@@ -107,6 +111,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/scraper/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
                         // Personal connections and Gist creation require the caller's login.
                         .requestMatchers("/api/gist-connection", "/api/gist-connection/").authenticated()
+                        // Lesson Builder files use the caller's own GitHub connection.
+                        .requestMatchers("/api/lesson-files", "/api/lesson-files/**").authenticated()
                         .requestMatchers("/api/ai-connections", "/api/ai-connections/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/grades/create-gist").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/grades/create-gist/").authenticated()
@@ -118,10 +124,10 @@ public class SecurityConfig {
                         // Face biometric data:
                         //   GET /faces  - teacher/admin only (scanner feed)
                         //   POST /register - any authenticated user (self-service face enrollment)
-                        .requestMatchers(HttpMethod.POST, "/api/face/register/public", "/api/face/register/public/").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/face/faces").hasAnyAuthority("ROLE_TEACHER", "ROLE_ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/face/register").hasAnyAuthority("ROLE_USER", "ROLE_STUDENT", "ROLE_TEACHER", "ROLE_ADMIN")
                         .requestMatchers("/api/face/**").hasAnyAuthority("ROLE_TEACHER", "ROLE_ADMIN")
+						.requestMatchers("/api/people/bulk/**").hasAnyAuthority("ROLE_ADMIN")
 
                         // All other /api/person/** and /api/people/** operations handled by default rule
                         // ======================================================
@@ -129,7 +135,14 @@ public class SecurityConfig {
                         // ========== API ENDPOINTS (REQUIRE AT LEAST USER) ==========
                         // Previously public endpoints now require authenticated roles
                         .requestMatchers("/api/jokes/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
-                        // Pause Menu APIs should be public, except deleting a score
+                        // Pause Menu: reading is public; saving a score needs a signed-in account; deleting is Admin only
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/pausemenu/score", "/api/pausemenu/score/",
+                                "/api/pausemenu/score/save", "/api/pausemenu/score/save/",
+                                "/api/pausemenu/score/start", "/api/pausemenu/score/start/",
+                                "/api/pausemenu/score/progress", "/api/pausemenu/score/progress/",
+                                "/api/pausemenu/score/complete", "/api/pausemenu/score/complete/",
+                                "/api/pausemenu/score/api/gamer/score", "/api/pausemenu/score/api/gamer/score/").authenticated()
                         .requestMatchers(HttpMethod.DELETE, "/api/pausemenu/**").hasAuthority("ROLE_ADMIN")
                         .requestMatchers("/api/pausemenu/**").permitAll()
                         // Leaderboard should be public - displays scores without authentication
@@ -176,14 +189,16 @@ public class SecurityConfig {
                         .requestMatchers("/api/plant/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
                         .requestMatchers("/api/groups/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
                         .requestMatchers("/api/grade-prediction/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
-                        .requestMatchers("/api/admin-evaluation/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
+                        .requestMatchers("/api/admin-evaluation/**").hasAnyAuthority("ROLE_TEACHER", "ROLE_ADMIN")
+                        .requestMatchers("/api/teachergradingteamteach/**").hasAnyAuthority("ROLE_TEACHER", "ROLE_ADMIN")
+                        .requestMatchers("/api/assignment_gradingsystem/**").hasAnyAuthority("ROLE_TEACHER", "ROLE_ADMIN")
                         .requestMatchers("/api/grades/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
-                        .requestMatchers("/api/progress/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
+                        .requestMatchers("/api/progress/**").hasAnyAuthority("ROLE_TEACHER", "ROLE_ADMIN")
                         .requestMatchers("/api/calendar/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
                         // Chat APIs - require authentication
                         .requestMatchers("/api/chat/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
-                        // Email send API - require authentication (sends via Gmail SMTP)
-                        .requestMatchers("/api/email/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
+                        // Email send API - teachers and admins only (sends via Gmail SMTP from the OCS account)
+                        .requestMatchers("/api/email/**").hasAnyAuthority("ROLE_TEACHER", "ROLE_ADMIN")
                         .requestMatchers("/api/files/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
                         // Sprint dates - GET requires authenticated roles
                         .requestMatchers(HttpMethod.GET, "/api/sprint-dates/**").hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT")
@@ -205,11 +220,18 @@ public class SecurityConfig {
                             .hasAnyAuthority("ROLE_USER", "ROLE_ADMIN", "ROLE_TEACHER", "ROLE_STUDENT", "ROLE_ASSIGNMENT_SYNC")
                         // =============================================
 
+                        // ========== SIMILARITY SCAN ==========
+                        // Reads every student's work and spends the teacher's own AI key, so teachers and
+                        // admins only; student teachers and graders are refused here and in the service.
+                        .requestMatchers("/api/assignments/*/similarity", "/api/assignments/*/similarity/**")
+                            .hasAnyAuthority("ROLE_TEACHER", "ROLE_ADMIN")
+                        // =====================================
+
                         // ========== ASSIGNMENT SUBMISSION ==========
                         // Submission authors must be authenticated before their personal AI keys can be used.
                         .requestMatchers(HttpMethod.POST, "/api/submissions/**").authenticated()
-                        // Assignment file uploads - public (student identity passed in multipart fields)
-                        .requestMatchers(HttpMethod.POST, "/api/assignment-submissions/upload").permitAll()
+                        // Assignment file uploads need a signed-in account; the handler also checks it is the student's own
+                        .requestMatchers(HttpMethod.POST, "/api/assignment-submissions/upload").authenticated()
                         // ==========================================
 
                         // ========== CS PATHWAY SETUP REPORT ==========
@@ -227,6 +249,8 @@ public class SecurityConfig {
                         // ToolchainSessionService. Starting, polling and requesting checks (POST /sessions,
                         // GET /sessions/*, POST /sessions/*/check) stay under the default /api/** rule.
                         .requestMatchers(HttpMethod.POST, "/api/toolchain/pair").permitAll()
+                        // /terminal is the public text of the agent's terminal.
+                        .requestMatchers(HttpMethod.GET, "/api/toolchain/terminal").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/toolchain/sessions/*/next").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/toolchain/sessions/*/results").permitAll()
                         // ====================================================
@@ -277,17 +301,20 @@ public class SecurityConfig {
         policy.put("/api/person/create", "permitAll");
         policy.put("/api/person/create/", "permitAll");
         policy.put("POST /api/person/create", "permitAll");
+        policy.put("GET /api/person/capstones/mentors", "permitAll");
+        policy.put("/api/person/capstones/**", "ROLE_MENTOR");
         policy.put("DELETE /api/person/**", "ROLE_ADMIN");
         policy.put("PUT /api/person/**", "ROLE_ADMIN");
         policy.put("GET /api/person/uid/**", "permitAll");
         // Face biometric endpoints
-        policy.put("POST /api/face/register/public", "permitAll");
         policy.put("GET /api/face/faces", "ROLE_TEACHER|ROLE_ADMIN");
         policy.put("POST /api/face/register", "ROLE_USER|ROLE_STUDENT|ROLE_TEACHER|ROLE_ADMIN");
         policy.put("/api/face/**", "ROLE_TEACHER|ROLE_ADMIN");
-        policy.put("POST /api/assignment-submissions/upload", "permitAll");
         policy.put("POST /api/assignments/auto-create", "ROLE_USER|ROLE_ADMIN|ROLE_TEACHER|ROLE_STUDENT|ROLE_ASSIGNMENT_SYNC");
+        policy.put("/api/assignments/*/similarity", "ROLE_TEACHER|ROLE_ADMIN");
+        policy.put("/api/assignments/*/similarity/**", "ROLE_TEACHER|ROLE_ADMIN");
         policy.put("/api/gist-connection", "authenticated");
+        policy.put("/api/lesson-files/**", "authenticated");
         policy.put("/api/ai-connections", "authenticated");
         policy.put("/api/ai-connections/**", "authenticated");
         policy.put("POST /api/submissions/**", "authenticated");
@@ -296,6 +323,7 @@ public class SecurityConfig {
         policy.put("POST /api/cs-pathway/setup-report/review/**", "ROLE_ADMIN|ROLE_TEACHER");
         policy.put("POST /api/cs-pathway/setup-report/*", "permitAll");
         policy.put("POST /api/toolchain/pair", "permitAll");
+        policy.put("GET /api/toolchain/terminal", "permitAll");
         policy.put("GET /api/toolchain/sessions/*/next", "permitAll");
         policy.put("POST /api/toolchain/sessions/*/results", "permitAll");
         policy.put("DELETE /api/pausemenu/**", "ROLE_ADMIN");

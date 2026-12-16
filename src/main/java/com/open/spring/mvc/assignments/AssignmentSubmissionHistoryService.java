@@ -178,6 +178,23 @@ public class AssignmentSubmissionHistoryService {
     }
 
     /**
+     * When each submission's current revision was submitted, by submission id, for list views.
+     * Submissions whose time is unknown (see {@link #submittedAt}) are left out.
+     */
+    public Map<Long, LocalDateTime> currentSubmittedAt(Collection<AssignmentSubmission> submissions) {
+        Map<Long, List<SubmissionGradeEventEntity>> events =
+                gradingService.submitEvents(submissions.stream().map(AssignmentSubmission::getId).toList());
+        Map<Long, LocalDateTime> submittedAt = new LinkedHashMap<>();
+        for (AssignmentSubmission submission : submissions) {
+            LocalDateTime at = submittedAt(events.getOrDefault(submission.getId(), List.of()), submission.currentRevision());
+            if (at != null) {
+                submittedAt.put(submission.getId(), at);
+            }
+        }
+        return submittedAt;
+    }
+
+    /**
      * The content of one earlier version of {@code current}, named by the {@link Version}'s
      * submissionId and revision (revision is null for an older duplicate row). Empty if there is no
      * such earlier version. Restoring submits this content again as a new revision, so the history

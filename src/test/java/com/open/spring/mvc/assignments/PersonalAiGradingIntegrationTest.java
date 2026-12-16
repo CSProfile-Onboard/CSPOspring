@@ -1,6 +1,7 @@
 package com.open.spring.mvc.assignments;
 
 import java.util.Map;
+import java.util.List;
 import java.util.Optional;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.open.spring.mvc.S3uploads.FileHandler;
@@ -30,16 +31,15 @@ class PersonalAiGradingIntegrationTest {
         var submission = submission(1L, assignment);
         submission.setSubmitter(author);
         submission.setContent(Map.of("type", "text", "text", "Unmodified starter code"));
-        when(router.generate(anyString(), same(author), eq(2))).thenReturn("""
-            {"score":0.9,"quality":2,"feedback":"Required changes are missing.",
-             "hacks":[{"hack":"Hack #1","score":0.15},{"hack":"Hack #2","score":0.4}]}
-            """);
+        when(router.generate(anyString(), same(author), eq(2))).thenReturn(SixBandGradingFixtures.response(.55,List.of(
+            SixBandGradingFixtures.component("Hack #1",.2,.15),
+            SixBandGradingFixtures.component("Hack #2",.5,.4))));
         var result = grader.grade(submission);
         assertEquals("graded", result.status());
-        assertEquals(0.25, result.grade());
-        assertTrue(result.feedback().contains("Hack #1 (60%): 0.15/1"));
+        assertEquals(0.55, result.grade());
+        assertTrue(result.feedback().contains("Weighted Score: 25.0%"));
         verify(router).generate(argThat(prompt -> prompt.contains("Add lives and reflections")
-            && prompt.contains("Add a fourth button") && prompt.contains("does not attempt scores 0")), same(author), eq(2));
+            && prompt.contains("Add a fourth button") && prompt.contains("including unattempted components")), same(author), eq(2));
     }
 
     @Test void personalKeyResponseWithoutRequiredHackScoresCannotBecomeAGrade() throws Exception {
@@ -59,20 +59,18 @@ class PersonalAiGradingIntegrationTest {
         var hacks = java.util.stream.IntStream.rangeClosed(1, 7)
             .mapToObj(i -> Map.of("hack", "Hack #" + i, "weight", 1, "instructions", "Task " + i)).toList();
         var scores = java.util.stream.IntStream.rangeClosed(1, 7)
-            .mapToObj(i -> Map.of("hack", "Hack #" + i, "score", 0.5)).toList();
+            .mapToObj(i -> SixBandGradingFixtures.component("Hack #" + i, .5, .5)).toList();
         var assignment = assignment(1L, "many tasks");
         assignment.setPoints(1.0);
         assignment.setHackWeights(mapper.writeValueAsString(hacks));
         var submission = submission(1L, assignment);
         submission.setContent(Map.of("type", "text", "text", "Student work"));
-        when(router.generate(anyString(), isNull(), eq(7))).thenReturn(mapper.writeValueAsString(
-            Map.of("score", 0.9, "quality", 3, "feedback", "Some tasks completed.", "hacks", scores)));
+        when(router.generate(anyString(), isNull(), eq(7))).thenReturn(SixBandGradingFixtures.response(.66, scores));
         var result = grader.grade(submission);
         assertEquals("graded", result.status());
-        assertEquals(0.5, result.grade());
+        assertEquals(0.66, result.grade());
         assertTrue(result.feedback().contains("Hack #7"));
-        when(router.generate(anyString(), isNull(), eq(7))).thenReturn(mapper.writeValueAsString(
-            Map.of("score", 0.9, "quality", 3, "feedback", "Some tasks completed.", "hacks", scores.subList(0, 6))));
+        when(router.generate(anyString(), isNull(), eq(7))).thenReturn(SixBandGradingFixtures.response(.66, scores.subList(0, 6)));
         assertEquals("failed", grader.grade(submission).status());
     }
 
@@ -81,9 +79,9 @@ class PersonalAiGradingIntegrationTest {
         Assignment assignment = assignment(1L, "test"); assignment.setPoints(10.0);
         AssignmentSubmission submission = submission(1L, assignment);
         submission.setSubmitter(author); submission.setContent(Map.of("type", "text", "text", "Student answer"));
-        when(router.generate(anyString(), same(author), eq(0))).thenReturn("{\"score\":0.8,\"quality\":3,\"feedback\":\"Clear answer. Add detail.\"}");
+        when(router.generate(anyString(), same(author), eq(0))).thenReturn(SixBandGradingFixtures.response(.85,List.of(SixBandGradingFixtures.component("Assignment",1,.8))));
         var result = grader.grade(submission);
-        assertEquals("graded", result.status()); assertEquals(8.0, result.grade());
+        assertEquals("graded", result.status()); assertEquals(8.5, result.grade());
         assertEquals(3, result.qualityScore()); assertTrue(result.usedDefaultRubric());
         verify(router).generate(contains("Student answer"), same(author), eq(0));
     }

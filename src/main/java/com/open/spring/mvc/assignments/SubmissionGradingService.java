@@ -1,6 +1,9 @@
 package com.open.spring.mvc.assignments;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -262,6 +265,31 @@ public class SubmissionGradingService {
     @Transactional(readOnly = true)
     public List<SubmissionGradeEventEntity> history(Long submissionId) {
         return eventRepo.findBySubmissionIdOrderByIdAsc(submissionId);
+    }
+
+    // SQLite before 3.32 allows 999 bound parameters per statement.
+    private static final int TIMELINE_BATCH = 500;
+
+    /**
+     * The SUBMITTED and REVISED events of many submissions, oldest first, by submission id. The
+     * events carry no content: list views only need when each revision started.
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, List<SubmissionGradeEventEntity>> submitEvents(Collection<Long> submissionIds) {
+        List<Long> ids = submissionIds.stream().filter(Objects::nonNull).distinct().toList();
+        List<SubmissionGradeEventEntity.Type> types =
+                List.of(SubmissionGradeEventEntity.Type.SUBMITTED, SubmissionGradeEventEntity.Type.REVISED);
+        Map<Long, List<SubmissionGradeEventEntity>> bySubmission = new LinkedHashMap<>();
+        for (int start = 0; start < ids.size(); start += TIMELINE_BATCH) {
+            List<Long> batch = ids.subList(start, Math.min(ids.size(), start + TIMELINE_BATCH));
+            for (Object[] row : eventRepo.findTimelineRows(batch, types)) {
+                SubmissionGradeEventEntity event = SubmissionGradeEventEntity.of((Long) row[0],
+                        ((Number) row[1]).intValue(), (SubmissionGradeEventEntity.Type) row[2], (LocalDateTime) row[4]);
+                event.setActorId((Long) row[3]);
+                bySubmission.computeIfAbsent(event.getSubmissionId(), ignored -> new ArrayList<>()).add(event);
+            }
+        }
+        return bySubmission;
     }
 
     /** A grade from 0 to the assignment's points (1 when it has none). */

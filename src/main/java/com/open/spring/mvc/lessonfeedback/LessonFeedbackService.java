@@ -130,6 +130,11 @@ public class LessonFeedbackService {
 
     private FeedbackView save(Person student, Long assignmentId, UnaryOperator<Feedback> merge) {
         Assignment assignment = findAssignment(assignmentId);
+        if (!Boolean.TRUE.equals(assignment.getTeamTeach())) {
+            // Only team-taught lessons collect feedback; anything else would be a stray row.
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This lesson doesn't collect lesson feedback.");
+        }
         if (assignment.getClosedAt() != null) {
             // Closing makes the grades final, and the feedback beside them final too.
             throw new ResponseStatusException(HttpStatus.CONFLICT,

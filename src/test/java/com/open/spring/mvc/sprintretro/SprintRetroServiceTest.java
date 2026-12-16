@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import org.mockito.MockitoAnnotations;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.open.spring.mvc.groups.ClassGroupMembershipService;
 import com.open.spring.mvc.person.Person;
 import com.open.spring.mvc.person.PersonJpaRepository;
 import com.open.spring.mvc.sprintretro.SprintRetroService.CalendarSprint;
@@ -56,6 +58,9 @@ class SprintRetroServiceTest {
     @Mock
     private PersonJpaRepository personRepository;
 
+    @Mock
+    private ClassGroupMembershipService classes;
+
     private SprintRetroService service;
     private Person student;
     private Person teacher;
@@ -66,7 +71,10 @@ class SprintRetroServiceTest {
     void setUp() {
         MockitoAnnotations.openMocks(this);
         Clock clock = Clock.fixed(NOW.atZone(ZoneId.systemDefault()).toInstant(), ZoneId.systemDefault());
-        service = new SprintRetroService(sprintRepository, reflectionRepository, personRepository, new ObjectMapper(), clock);
+        service = new SprintRetroService(sprintRepository, reflectionRepository, personRepository, classes, new ObjectMapper(), clock);
+        when(classes.classGroupNames()).thenReturn(List.of("CSA", "CSP", "CSH", "CSSE"));
+        when(classes.classesOf(any())).thenReturn(List.of());
+        when(classes.memberIdsOf(any())).thenReturn(Set.of());
         student = person(1L, "Hop", "hop");
         teacher = person(2L, "Niko", "niko");
         sprint1 = sprint(10L, "Sprint 1", SEP_1);
@@ -92,7 +100,7 @@ class SprintRetroServiceTest {
 
     @Test
     void createSprintTrimsTheNameAndRecordsWhoMadeIt() {
-        SprintView view = service.createSprint(teacher, "  Sprint 3 ", SEP_1, SEP_1.plusDays(27));
+        SprintView view = service.createSprint(teacher, "  Sprint 3 ", SEP_1, SEP_1.plusDays(27), null);
 
         assertEquals("Sprint 3", view.name());
         assertEquals(SEP_1, view.startDate());
@@ -101,11 +109,11 @@ class SprintRetroServiceTest {
 
     @Test
     void sprintRulesAreChecked() {
-        assertInvalid(() -> service.createSprint(teacher, " ", SEP_1, null), "give the sprint a name");
-        assertInvalid(() -> service.createSprint(teacher, "Sprint", null, null), "pick a start date");
-        assertInvalid(() -> service.createSprint(teacher, "Sprint", SEP_1, SEP_1.minusDays(1)),
+        assertInvalid(() -> service.createSprint(teacher, " ", SEP_1, null, null), "give the sprint a name");
+        assertInvalid(() -> service.createSprint(teacher, "Sprint", null, null, null), "pick a start date");
+        assertInvalid(() -> service.createSprint(teacher, "Sprint", SEP_1, SEP_1.minusDays(1), null),
                 "the end date must be on or after the start date");
-        assertInvalid(() -> service.createSprint(teacher, "x".repeat(101), SEP_1, null), "keep the name to 100 characters");
+        assertInvalid(() -> service.createSprint(teacher, "x".repeat(101), SEP_1, null, null), "keep the name to 100 characters");
         verify(sprintRepository, never()).save(any());
     }
 
@@ -117,9 +125,9 @@ class SprintRetroServiceTest {
         sprint2.setEndDate(secondEnd);
 
         service.syncCalendar(teacher, List.of(
-                new CalendarSprint("Sprint 1", moved, moved.plusDays(25)),
-                new CalendarSprint("Sprint 2", secondStart, secondEnd),
-                new CalendarSprint("Sprint 3", secondEnd.plusDays(3), secondEnd.plusDays(28))));
+                new CalendarSprint("Sprint 1", moved, moved.plusDays(25), null),
+                new CalendarSprint("Sprint 2", secondStart, secondEnd, null),
+                new CalendarSprint("Sprint 3", secondEnd.plusDays(3), secondEnd.plusDays(28), null)));
 
         assertEquals(moved, sprint1.getStartDate());
         assertEquals(moved.plusDays(25), sprint1.getEndDate());
@@ -135,7 +143,7 @@ class SprintRetroServiceTest {
     @Test
     void calendarSyncRejectsAnEmptyOrInvalidCalendar() {
         assertInvalid(() -> service.syncCalendar(teacher, List.of()), "the calendar lists no sprints");
-        assertInvalid(() -> service.syncCalendar(teacher, List.of(new CalendarSprint("Sprint 3", null, null))), "pick a start date");
+        assertInvalid(() -> service.syncCalendar(teacher, List.of(new CalendarSprint("Sprint 3", null, null, null))), "pick a start date");
     }
 
     @Test
@@ -145,7 +153,8 @@ class SprintRetroServiceTest {
         verify(sprintRepository, never()).delete(any());
 
         assertTrue(service.deleteSprint(11L));
-        verify(sprintRepository).delete(sprint2);
+        verify(sprintRepository).save(sprint2);
+        assertFalse(service.deleteSprint(11L));
         when(sprintRepository.findById(99L)).thenReturn(Optional.empty());
         assertFalse(service.deleteSprint(99L));
     }
@@ -243,6 +252,92 @@ class SprintRetroServiceTest {
         assertEquals(Arrays.asList(null, 3), progress.items().get(0).teacher());
         assertEquals("I can debug CI", progress.text().get(1).get("techRetro"));
         assertEquals(Arrays.asList(null, "Strong growth"), progress.teacherOverall());
+    }
+
+    @Test
+    void aStudentSeesEveryClassSprintsTheirOwnClassAndWhatTheyReflectedOn() {
+        SprintRetroEntity csa = classSprint(12L, "Sprint 3", "CSA");
+        SprintRetroEntity csp = classSprint(13L, "Sprint 3", "CSP");
+        SprintRetroEntity csh = classSprint(14L, "Sprint 4", "CSH");
+        when(sprintRepository.findAllByOrderByStartDateAscIdAsc()).thenReturn(List.of(sprint1, sprint2, csa, csp, csh));
+        when(classes.classesOf(student)).thenReturn(List.of("CSA"));
+        when(reflectionRepository.findByPerson(student)).thenReturn(List.of(reflection(csh, student, "{}", null)));
+
+        List<SprintView> seen = service.sprintsFor(student);
+
+        assertEquals(List.of(10L, 11L, 12L, 14L), seen.stream().map(SprintView::id).toList());
+        assertEquals("CSA", seen.get(2).course());
+        assertEquals(List.of(10L, 11L, 12L, 14L), service.progress(student).sprints().stream().map(SprintView::id).toList());
+    }
+
+    @Test
+    void aStudentCannotOpenOrSaveAnotherClassSprint() {
+        classSprint(13L, "Sprint 3", "CSP");
+        when(classes.classesOf(student)).thenReturn(List.of("CSA"));
+
+        assertTrue(service.reflection(13L, student).isEmpty());
+        assertTrue(service.saveStudentPart(13L, student, new StudentPart(Map.of("T01", 3), null)).isEmpty());
+        verify(reflectionRepository, never()).save(any());
+    }
+
+    @Test
+    void sprintClassesAreCheckedAndStoredInCanonicalForm() {
+        assertEquals("CSA", service.createSprint(teacher, "Sprint 3", SEP_1, null, " csa ").course());
+        assertNull(service.createSprint(teacher, "Sprint 3", SEP_1, null, " ").course());
+        assertInvalid(() -> service.createSprint(teacher, "Sprint 3", SEP_1, null, "CSZ"),
+                "unknown class CSZ; use one of CSA, CSP, CSH, CSSE");
+    }
+
+    @Test
+    void calendarSyncKeepsAClassSprintApartFromTheEveryClassOneOfTheSameName() {
+        sprint2.setEndDate(sprint2.getStartDate().plusDays(25));
+        LocalDate end = sprint1.getStartDate().plusDays(25);
+        sprint1.setEndDate(end);
+
+        service.syncCalendar(teacher, List.of(
+                new CalendarSprint("Sprint 1", sprint1.getStartDate(), end, null),
+                new CalendarSprint("Sprint 1", SEP_1.plusDays(7), end.plusDays(7), "CSA")));
+
+        ArgumentCaptor<SprintRetroEntity> saved = ArgumentCaptor.forClass(SprintRetroEntity.class);
+        verify(sprintRepository).save(saved.capture());
+        assertEquals("CSA", saved.getValue().getCourse());
+        assertEquals(SEP_1, sprint1.getStartDate());
+        assertNull(sprint1.getCourse());
+    }
+
+    @Test
+    void aClassSprintRosterListsOnlyThatClass() {
+        Person other = person(3L, "Ava", "ava");
+        classSprint(13L, "Sprint 3", "CSP");
+        when(personRepository.findPeopleWithRole("ROLE_STUDENT")).thenReturn(List.of(other, student));
+        when(classes.memberIdsOf("CSP")).thenReturn(Set.of(3L));
+        when(reflectionRepository.findBySprint(any())).thenReturn(List.of());
+
+        assertEquals(List.of("Ava"), service.roster(13L).orElseThrow().stream().map(RosterRow::name).toList());
+    }
+
+    @Test
+    void calendarSyncLeavesADeletedSprintDeletedUntilATeacherAddsItAgain() {
+        LocalDate start = sprint2.getStartDate();
+        CalendarSprint entry = new CalendarSprint("Sprint 2", start.plusDays(7), start.plusDays(25), null);
+        service.deleteSprint(11L);
+
+        List<SprintView> synced = service.syncCalendar(teacher, List.of(entry));
+
+        assertEquals(List.of(10L), synced.stream().map(SprintView::id).toList());
+        assertEquals(List.of(10L), service.sprintsFor(student).stream().map(SprintView::id).toList());
+        assertTrue(service.reflection(11L, student).isEmpty());
+        assertTrue(service.saveStudentPart(11L, student, new StudentPart(Map.of("T01", 3), null)).isEmpty());
+
+        assertEquals(11L, service.createSprint(teacher, "Sprint 2", start, null, null).id());
+        assertEquals(List.of(10L, 11L), service.sprints().stream().map(SprintView::id).toList());
+    }
+
+    private SprintRetroEntity classSprint(Long id, String name, String course) {
+        SprintRetroEntity sprint = sprint(id, name, SEP_1.plusWeeks(id));
+        sprint.setCourse(course);
+        when(sprintRepository.findById(id)).thenReturn(Optional.of(sprint));
+        return sprint;
     }
 
     private static void assertInvalid(Runnable call, String message) {

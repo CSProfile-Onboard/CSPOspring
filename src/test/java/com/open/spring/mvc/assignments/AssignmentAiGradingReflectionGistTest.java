@@ -50,7 +50,7 @@ class AssignmentAiGradingReflectionGistTest {
         });
         github.start();
         when(router.generate(anyString(), isNull(), anyInt()))
-                .thenReturn("{\"score\": 0.8, \"quality\": 3, \"feedback\": \"Good.\"}");
+                .thenReturn(SixBandGradingFixtures.completeAssignment());
     }
 
     @AfterEach

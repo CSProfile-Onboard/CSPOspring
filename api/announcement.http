@@ -1,6 +1,6 @@
 ### Announcement API Tests
 
-This file exercises every route of the announcement API under
+This file exercises every route of the announcement API under:
 `/api/announcements`: create, read (all, newest first, by author, by tags),
 edit and delete. See docs/announcement-architecture.md for how the API is
 built and what each route returns.

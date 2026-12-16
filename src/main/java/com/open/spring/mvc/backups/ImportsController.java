@@ -52,6 +52,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -430,7 +431,7 @@ public class ImportsController {
                 );
                 
                 status.put("accessible", true);
-                status.put("statusCode", response.getStatusCodeValue());
+                status.put("statusCode", response.getStatusCode().value());
                 System.out.println("✓ Endpoint " + endpoint.getPath() + " is accessible");
                 
             } catch (Exception e) {
@@ -467,7 +468,7 @@ public class ImportsController {
             String rawJson = new String(inputStream.readAllBytes(), StandardCharsets.UTF_8);
     
             // Parse the JSON data first
-            Map<String, List<Map<String, Object>>> data = objectMapper.readValue(rawJson, Map.class);
+            Map<String, List<Map<String, Object>>> data = objectMapper.readValue(rawJson, new TypeReference<>() {});
             
             // FIRST PASS: Create all tables that don't exist yet
             try (Connection connection = dataSource.getConnection()) {
@@ -1202,9 +1203,9 @@ public class ImportsController {
         private Map<String, List<Map<String, Object>>> tables = new HashMap<>();
 
         @JsonAnySetter
-        public void set(String key, Object value) {
-            if (value instanceof List) {
-                tables.put(key, (List<Map<String, Object>>) value);
+        public void set(String key, List<Map<String, Object>> value) {
+            if (value != null) {
+                tables.put(key, value);
             } else {
                 throw new IllegalArgumentException("Expected a List<Map<String, Object>> for key: " + key);
             }

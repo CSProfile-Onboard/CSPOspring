@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.open.spring.mvc.aiconnections.AiHouseModelClient;
 
 /**
  * Generates a thorough, assignment-specific AI grading rubric from the assignment's
@@ -27,6 +28,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  */
 @Service
 public class AssignmentRubricService {
+
+    static final String SCORING_POLICY_VERSION = "AI scoring policy: six-bands-v2";
 
     private static final Logger logger = LoggerFactory.getLogger(AssignmentRubricService.class);
     private static final String DEFAULT_GEMINI_API_URL =
@@ -46,11 +49,15 @@ public class AssignmentRubricService {
     private final String geminiApiKey;
     private final String geminiApiUrl;
 
+    private final AiHouseModelClient houseModel;
+
     public AssignmentRubricService(
             ObjectMapper objectMapper,
+            AiHouseModelClient houseModel,
             @Value("${gemini.api.key:}") String geminiApiKey,
             @Value("${gemini.api.url:" + DEFAULT_GEMINI_API_URL + "}") String geminiApiUrl) {
         this.objectMapper = objectMapper;
+        this.houseModel = houseModel;
         this.geminiApiKey = geminiApiKey;
         this.geminiApiUrl = geminiApiUrl;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
@@ -70,7 +77,24 @@ public class AssignmentRubricService {
             String description,
             String pageContent,
             Double maxScore) {
-        if (geminiApiKey == null || geminiApiKey.isBlank()) {
+        return generateRubric(assignmentName, description, pageContent, maxScore, false);
+    }
+
+    /**
+     * Same as {@link #generateRubric(String, String, String, Double)}; {@code overnight} asks only
+     * the self-hosted model (night grading) and returns null when it is unavailable.
+     */
+    public String generateRubric(
+            String assignmentName,
+            String description,
+            String pageContent,
+            Double maxScore,
+            boolean overnight) {
+        if (overnight && (houseModel == null || !houseModel.isAvailable())) {
+            logger.info("Skipping overnight rubric generation for '{}': no house model available", assignmentName);
+            return null;
+        }
+        if (!overnight && (geminiApiKey == null || geminiApiKey.isBlank())) {
             logger.warn("Skipping assignment rubric generation: GEMINI_API_KEY is not configured");
             return null;
         }
@@ -91,9 +115,15 @@ public class AssignmentRubricService {
         String prompt = buildPrompt(assignmentName, description, sourceContent, maxScore);
 
         try {
-            JsonNode response = objectMapper.readTree(callGemini(prompt));
-            String rubric = response.path("candidates").path(0).path("content").path("parts").path(0)
-                    .path("text").asText("").trim();
+            String rubric;
+            if (overnight) {
+                rubric = houseModel.generate(prompt, false).text().trim(); // Plain text, not JSON mode.
+            } else {
+                JsonNode response = objectMapper.readTree(callGemini(prompt));
+                rubric = response.path("candidates").path(0).path("content").path("parts").path(0)
+                        .path("text").asText("").trim();
+            }
+            rubric = SCORING_POLICY_VERSION + "\n\n" + rubric;
             if (!isAiRubricReady(rubric, maxScore)) {
                 logger.warn("Discarding generated rubric for '{}': its tiers are missing or not scaled to {}",
                         assignmentName, formatScore(aiTopScore(maxScore)));
@@ -101,7 +131,8 @@ public class AssignmentRubricService {
             }
             return rubric;
         } catch (Exception e) {
-            logger.warn("Assignment rubric generation failed using {}: {}", geminiApiUrl, e.getMessage());
+            logger.warn("Assignment rubric generation failed using {}: {}",
+                    overnight ? "house model" : geminiApiUrl, e.getMessage());
             return null;
         }
     }
@@ -112,37 +143,58 @@ public class AssignmentRubricService {
     }
 
     /**
-     * The highest score the AI may give: 90% of the points. Full marks are rare and left
-     * for the teacher to award by hand.
+     * The highest score the AI may give: 90% of the points, for completed work.
+     * Full marks remain available to the teacher.
      */
     public static double aiTopScore(double maxScore) {
-        return Math.round(maxScore * 0.9 * 100.0) / 100.0;
+        return scaledScore(maxScore, 0.9);
+    }
+
+    private static double scaledScore(double maxScore, double fraction) {
+        return Math.round(maxScore * fraction * 100.0) / 100.0;
+    }
+
+    /** Shared scoring instructions for rubric generation and submission grading. */
+    static String gradingPolicy(double maxScore) {
+        return """
+                OCS INTELLIGENCE GRADING POLICY
+                Grade the current supplied submission as evidence of understanding, execution, and meaningful engagement.
+                Final AI grade must be exactly 0.90, 0.88, 0.85, 0.77, 0.66, or 0.55 of assignment points.
+                0.90 High Quality / Exemplar: 100% meaningfully attempted; exceptional understanding and substantially correct execution without meaningful mistakes. Optional extensions, extra polish, or verbosity are not required.
+                0.88 Complete / Strong Understanding: at least 95% attempted; required understanding is demonstrated and small imperfections are acceptable.
+                0.85 Mostly Complete / Developing Understanding: at least 90% attempted; meaningful errors, omissions, or misunderstandings remain.
+                0.77 Limited / Partial Understanding: at least 70% attempted; substantial requirements are missing, incomplete, or incorrect.
+                0.66 Insufficient / Minimal Understanding: at least 50% attempted; significant gaps remain in understanding or execution.
+                0.55 No Meaningful Attempt: less than 50% meaningfully attempted, unchanged starter code, irrelevant work, or entirely incorrect work.
+                Attempt thresholds are minimum eligibility, not guaranteed grades. Correctness and understanding may justify a lower band even when all work was attempted. Do not mechanically average qualitative dimensions.
+                Measure meaningful work attempted separately from correctness. Copying starter code, irrelevant content, or merely entering an answer is not meaningful engagement. Do not infer motivation or persistence from answer length, style, or unavailable history.
+                Retries, feedback requests, and incremental completion are encouraged and must not be penalized. Do not assume previous or later work belongs to the current submission.
+                Use assignment-defined weights unchanged. Do not let strong work in one component hide missing work elsewhere. Recognize equivalent correct solutions and distinguish small errors from fundamental misunderstanding.
+                Grade only stated requirements; do not invent implied requirements or deduct repeatedly for the same underlying error. Engagement is an assessment of supplied evidence, not a claim about personal character or motivation.
+                """;
     }
 
     /**
      * Whether {@code rubric} is an assignment-specific AI rubric that grading can trust: not the
-     * built-in default, with at least two "Score N" tiers, all at or below {@link #aiTopScore},
-     * and the highest one at it. Older rubrics written on a fixed 4-point scale fail this unless
-     * the assignment happens to be on that scale, so they get regenerated instead of producing
-     * grades on the wrong scale (e.g. 10/100 for a "Score 2" submission).
+     * built-in default, marked with the current policy version and all six scaled tiers.
+     * Older policies and rubrics on the wrong points scale are regenerated.
      */
     public static boolean isAiRubricReady(String rubric, Double points) {
-        if (rubric == null || rubric.isBlank() || rubric.strip().equals(Assignment.DEFAULT_AI_RUBRIC.strip())) {
+        if (rubric == null || rubric.isBlank() || !rubric.contains(SCORING_POLICY_VERSION)
+                || rubric.strip().equals(Assignment.DEFAULT_AI_RUBRIC.strip())) {
             return false;
         }
-        double max = aiTopScore(maxScore(points));
+        double scale = maxScore(points);
+        var expected = new java.util.ArrayList<>(AiRubricAssessment.BANDS.stream()
+                .map(band -> scaledScore(scale, band)).toList());
         Matcher matcher = TIER_SCORE.matcher(rubric);
-        int tiers = 0;
-        double highest = 0;
         while (matcher.find()) {
             double tier = Double.parseDouble(matcher.group(1));
-            if (tier < 0 || tier > max) {
+            if (!expected.remove(Double.valueOf(tier))) {
                 return false;
             }
-            highest = Math.max(highest, tier);
-            tiers++;
         }
-        return tiers >= 2 && max - highest <= Math.max(0.01, max * 0.01);
+        return expected.isEmpty();
     }
 
     /** Submission types the submit endpoints understand (Assignment#assignmentType). */
@@ -272,7 +324,7 @@ public class AssignmentRubricService {
         String hackWeighting = "";
         if (!hacks.isEmpty()) {
             StringBuilder weights = new StringBuilder(
-                    "\nThis assignment's hacks are weighted; the grade is the weighted average of a score for each hack:\n");
+                    "\nThis assignment's hacks are weighted; Spring calculates attempted and earned totals, while the model proposes one of the six eligible bands:\n");
             double total = hacks.stream().mapToDouble(HackWeight::weight).sum();
             for (HackWeight hack : hacks) {
                 weights.append(" ").append(hack.hack()).append(": ")
@@ -281,60 +333,28 @@ public class AssignmentRubricService {
             weights.append("Each tier's indicators must cover every hack, with emphasis in proportion to its weight.\n");
             hackWeighting = weights.toString();
         }
+        String[] labels = {"High Quality / Exemplar", "Complete / Strong Understanding",
+                "Mostly Complete / Developing Understanding", "Limited / Partial Understanding",
+                "Insufficient / Minimal Understanding", "No Meaningful Attempt"};
+        StringBuilder tiers = new StringBuilder();
+        for (int i = 0; i < labels.length; i++) {
+            tiers.append("Score ").append(formatScore(scaledScore(maxScore, AiRubricAssessment.BANDS.get(i))))
+                    .append(" — ").append(labels[i]).append("\n<Assignment-specific criteria for this band>\n\n");
+        }
         return """
-                You are writing a grading rubric for a student assignment. Base the rubric on the ACTUAL assignment content below — be specific to what this assignment asks for, not generic.
-
-                ASSIGNMENT NAME: %s
-                ASSIGNMENT DESCRIPTION: %s
-                ASSIGNMENT MAXIMUM SCORE: %s
+                Write an assignment-specific rubric with exactly six tiers. Ground each tier in stated requirements.
+                Assignment: %s
+                Description: %s
+                Maximum points: %s
                 %s
-
                 ASSIGNMENT PAGE CONTENT:
                 %s
-
-                Write a thorough, detailed grading rubric with exactly four tiers. Scale every tier to the assignment maximum score above; do not use a fixed 4-point or 5-point scale. Full marks are reserved for the teacher, so the highest tier must be exactly %s (90%% of the maximum), and every score must be numeric and use the same units as the assignment. For example, when the maximum is 1, valid tier scores could be values such as 0.9, 0.8, 0.77, and 0.55. Choose sensible score thresholds for this assignment rather than copying those example values. Mirror this structure and tone, replacing the indicators with specifics grounded in the assignment content:
-
-                Score %s — Strong / Exceptional
-                <2-4 sentences describing what a submission that fully and impressively meets THIS assignment's requirements looks like>
-
-                Indicators:
-                 <specific indicator 1 for this assignment>
-                 <specific indicator 2>
-                 <specific indicator 3>
-                 <specific indicator 4>
-
-                Score <score below the strong tier> — Adequate
-                <2-4 sentences describing a submission that meets the core requirement but lacks depth>
-
-                Indicators:
-                 <specific indicator 1>
-                 <specific indicator 2>
-                 <specific indicator 3>
-
-                Score <score below the adequate tier> — Limited
-                <2-4 sentences describing a partial or shallow submission for THIS assignment>
-
-                Indicators:
-                 <specific indicator 1>
-                 <specific indicator 2>
-                 <specific indicator 3>
-
-                Score <lowest meaningful score> — Insufficient
-                <2-4 sentences describing a submission that fails to address THIS assignment's core requirement>
-
-                Indicators:
-                 <specific indicator 1>
-                 <specific indicator 2>
-
-                Return ONLY the rubric text in the structure above — no preamble, no JSON, no markdown code fences.
-                """.formatted(
-                assignmentName == null ? "" : assignmentName,
-                description == null ? "" : description,
-                formatScore(maxScore),
-                hackWeighting,
-                limitPageContent(pageContent),
-                formatScore(aiTopScore(maxScore)),
-                formatScore(aiTopScore(maxScore)));
+                %s
+                Use these exact scaled headings, filling in criteria for each band. No new criteria or extra tiers.
+                %s
+                Return only rubric text; no JSON, preamble, or code fences.
+                """.formatted(assignmentName == null ? "" : assignmentName, description == null ? "" : description,
+                        formatScore(maxScore), hackWeighting, limitPageContent(pageContent), gradingPolicy(maxScore), tiers);
     }
 
     private String limitPageContent(String pageContent) {

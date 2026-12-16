@@ -204,6 +204,23 @@ class AssignmentSubmissionHistoryTest {
         }
 
         @Test
+        void listViewsGetWhenEachCurrentRevisionWasSubmitted() {
+            AssignmentSubmission revised = stored(7L, "https://now", null);
+            revised.setRevision(2);
+            AssignmentSubmission unrecorded = stored(8L, "https://old", null);
+            SubmissionGradeEventEntity recordedLater = SubmissionGradeEventEntity.of(8L, 1,
+                    SubmissionGradeEventEntity.Type.SUBMITTED, LocalDateTime.of(2026, 10, 27, 9, 9));
+            when(gradingService.submitEvents(List.of(7L, 8L))).thenReturn(Map.of(
+                    7L, List.of(event(1, SubmissionGradeEventEntity.Type.SUBMITTED, null, null, 0),
+                            event(2, SubmissionGradeEventEntity.Type.REVISED, null, null, 5)),
+                    8L, List.of(recordedLater)));
+
+            Map<Long, LocalDateTime> submittedAt = service.currentSubmittedAt(List.of(revised, unrecorded));
+
+            assertEquals(Map.of(7L, LocalDateTime.of(2026, 10, 27, 9, 5)), submittedAt);
+        }
+
+        @Test
         void historyListsCurrentThenEarlierRevisionsThenOldDuplicates() {
             AssignmentSubmission legacy = stored(3L, "https://legacy", 0.4);
             AssignmentSubmission current = stored(7L, "https://now", null);
@@ -455,6 +472,34 @@ class AssignmentSubmissionHistoryTest {
             AssignmentSubmission current = revisedTwice();
             Person teacher = AssignmentCreatorFixtures.teacher(9L, "teach");
             when(people.findByUid("teach")).thenReturn(teacher);
+
+            controller.restoreSubmissionVersion(7L, version(7L, 1), login("teach"));
+
+            verify(gradingService).revise(same(current), eq(Map.of("type", "link", "url", "https://v1")), same(teacher));
+        }
+
+        @Test
+        void editingOrRestoringWithoutLessonFeedbackIsRefused() {
+            revisedTwice();
+            when(lessonFeedback.isFeedbackMissing(alice, assignment)).thenReturn(true);
+
+            var edit = controller.updateSubmission(7L, "link", "https://placeholder-swap", null, null, false, null,
+                    login("alice"));
+            var restore = controller.restoreSubmissionVersion(7L, version(7L, 1), login("alice"));
+
+            for (var response : List.of(edit, restore)) {
+                assertEquals(409, response.getStatusCode().value());
+                assertEquals(GradingOutcome.LESSON_FEEDBACK_REQUIRED, ((GradingResponse) response.getBody()).outcome());
+            }
+            verify(gradingService, never()).revise(any(), any(), any());
+        }
+
+        @Test
+        void aTeacherEditsAStudentsSubmissionWithoutGivingFeedback() {
+            AssignmentSubmission current = revisedTwice();
+            Person teacher = AssignmentCreatorFixtures.teacher(9L, "teach");
+            when(people.findByUid("teach")).thenReturn(teacher);
+            when(lessonFeedback.isFeedbackMissing(any(), any())).thenReturn(true);
 
             controller.restoreSubmissionVersion(7L, version(7L, 1), login("teach"));
 

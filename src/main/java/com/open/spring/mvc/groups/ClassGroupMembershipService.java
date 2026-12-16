@@ -84,6 +84,36 @@ public class ClassGroupMembershipService {
             .toList();
     }
 
+    /** The configured class groups, such as CSA, in courses.class-groups order. */
+    public List<String> classGroupNames() {
+        return classGroupNames;
+    }
+
+    /** The class groups the person belongs to, in courses.class-groups order. */
+    @Transactional(readOnly = true)
+    public List<String> classesOf(Person person) {
+        if (person == null || person.getId() == null) {
+            return List.of();
+        }
+        return classGroupNames.stream()
+            .filter(name -> memberIdsOf(name).contains(person.getId()))
+            .toList();
+    }
+
+    /** The ids of everyone in one class group; empty when the group does not exist. */
+    @Transactional(readOnly = true)
+    public Set<Long> memberIdsOf(String className) {
+        Set<Long> ids = new LinkedHashSet<>();
+        groupsRepository.findByName(className).ifPresent(group ->
+            group.getGroupMembers().forEach(member -> ids.add(member.getId())));
+        return ids;
+    }
+
+    /** Whether a group name is one of the class groups, ignoring case and spaces around it. */
+    public boolean isClassGroup(String groupName) {
+        return groupName != null && classGroupNames.contains(groupName.trim().toUpperCase(Locale.ROOT));
+    }
+
     private Set<String> normalizeClasses(List<String> classes) {
         Set<String> normalizedClasses = new LinkedHashSet<>();
         if (classes == null) {

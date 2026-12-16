@@ -1,5 +1,7 @@
 package com.open.spring.mvc.directmessages;
 
+import java.time.Instant;
+
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 
@@ -44,6 +46,9 @@ public class DirectMessageReadState {
     private Person person;
 
     private Long lastReadMessageId;
+
+    /** When the marker last moved forward. Null on rows saved before this column existed. */
+    private Instant lastReadAt;
 
     public DirectMessageReadState(DirectMessageConversation conversation, Person person) {
         this.conversation = conversation;

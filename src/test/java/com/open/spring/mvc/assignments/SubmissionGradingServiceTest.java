@@ -59,6 +59,25 @@ class SubmissionGradingServiceTest {
                 .thenReturn(List.of(SubmissionGradeEventEntity.of(100L, 1, SubmissionGradeEventEntity.Type.SUBMITTED, LocalDateTime.of(2026, 10, 1, 9, 0))));
     }
 
+    @Test
+    void submitEventsAreReadInBatchesAndGroupedBySubmission() {
+        List<Long> ids = java.util.stream.LongStream.rangeClosed(1, 501).boxed().toList();
+        LocalDateTime at = LocalDateTime.of(2026, 10, 2, 8, 30);
+        when(eventRepo.findTimelineRows(any(), any())).thenReturn(
+                List.<Object[]>of(new Object[] {1L, 2, SubmissionGradeEventEntity.Type.REVISED, 3L, at}),
+                List.of());
+
+        Map<Long, List<SubmissionGradeEventEntity>> events = service.submitEvents(ids);
+
+        verify(eventRepo, times(2)).findTimelineRows(any(), any());
+        SubmissionGradeEventEntity revised = events.get(1L).get(0);
+        assertEquals(2, revised.getRevision());
+        assertEquals(SubmissionGradeEventEntity.Type.REVISED, revised.getType());
+        assertEquals(3L, revised.getActorId());
+        assertEquals(at, revised.getCreatedAt());
+        assertNull(revised.getContent());
+    }
+
     private static SubmissionGradingState state(int revision, Double effective, Double ai, Double manual) {
         return new SubmissionGradingState(100L, revision, effective, null, null, ai, "AI says", 3,
                 manual != null, manual, manual == null ? null : "Teacher says", false, null);

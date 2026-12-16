@@ -11,7 +11,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,6 +50,9 @@ class AssignmentSubmissionViewControllerManagedTest {
     @Mock
     private GroupsJpaRepository groupsRepository;
 
+    @Mock
+    private AssignmentSubmissionHistoryService historyService;
+
     private AssignmentSubmissionViewController controller;
 
     private Person creator;
@@ -68,6 +73,7 @@ class AssignmentSubmissionViewControllerManagedTest {
         courseProperties.setClassGroups(List.of("CSA", "CSP", "CSH", "CSSE"));
         ReflectionTestUtils.setField(controller, "courseGroupProperties", courseProperties);
         ReflectionTestUtils.setField(controller, "groupsRepository", groupsRepository);
+        ReflectionTestUtils.setField(controller, "historyService", historyService);
         ReflectionTestUtils.setField(controller, "assignmentCourseSyncService",
             new AssignmentCourseSyncService(groupsRepository, courseProperties));
 
@@ -107,6 +113,17 @@ class AssignmentSubmissionViewControllerManagedTest {
         assertEquals(100L, body.get(0).getId());
         assertEquals(10L, body.get(0).getAssignmentId());
         verify(submissionRepo, never()).findAll();
+    }
+
+    @Test
+    void managedSubmissionIncludesWhenItWasLastSubmitted() {
+        LocalDateTime at = LocalDateTime.of(2026, 12, 1, 14, 30);
+        authenticateAs(creator, "ROLE_STUDENT");
+        when(assignmentRepo.findByCreatorId(1L)).thenReturn(List.of(ownedAssignment));
+        when(submissionRepo.findByAssignmentIdIn(List.of(10L))).thenReturn(List.of(ownedSubmission));
+        when(historyService.currentSubmittedAt(List.of(ownedSubmission))).thenReturn(Map.of(100L, at));
+
+        assertEquals(at, dtos(controller.getManagedSubmissions()).get(0).getSubmittedAt());
     }
 
     @Test

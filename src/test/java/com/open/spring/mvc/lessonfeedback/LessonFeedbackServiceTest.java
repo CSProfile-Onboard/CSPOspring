@@ -90,6 +90,7 @@ class LessonFeedbackServiceTest {
         assignment.setId(ASSIGNMENT_ID);
         assignment.setContentUrl("/csp/lessons/loops/");
         assignment.getCreators().add(lex);
+        assignment.setTeamTeach(true);
         when(assignmentRepository.findById(ASSIGNMENT_ID)).thenReturn(Optional.of(assignment));
         when(repository.findByAssignmentIdAndUid(any(), any())).thenReturn(Optional.empty());
         when(repository.saveAndFlush(any(LessonFeedbackEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -149,6 +150,7 @@ class LessonFeedbackServiceTest {
 
     @Test
     void homeworkWaitsOnlyOnAnOpenTeamTaughtLessonWithUnfinishedFeedback() {
+        assignment.setTeamTeach(false);
         assertFalse(service.isFeedbackMissing(hop, assignment), "not team-taught");
 
         assignment.setTeamTeach(true);
@@ -172,6 +174,17 @@ class LessonFeedbackServiceTest {
         assertEquals(HttpStatus.CONFLICT,
                 statusOf(() -> service.saveLessonStep(hop, ASSIGNMENT_ID, new LessonInput(4, null, null, null, null))));
         assertTrue(service.mine(hop, ASSIGNMENT_ID).closed());
+        verify(repository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void aLessonThatIsNotTeamTaughtKeepsNoFeedback() {
+        assignment.setTeamTeach(false);
+
+        assertEquals(HttpStatus.CONFLICT,
+                statusOf(() -> service.saveLessonStep(hop, ASSIGNMENT_ID, new LessonInput(4, null, null, null, null))));
+        assertEquals(HttpStatus.CONFLICT, statusOf(() ->
+                service.saveSubmissionStep(hop, ASSIGNMENT_ID, new SubmissionInput(4, 4, 4, 4, null, null))));
         verify(repository, never()).saveAndFlush(any());
     }
 

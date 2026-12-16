@@ -6,25 +6,32 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.Comparator;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class Runner {
 
-    private static final int PORT = 8592;
+    private static final int PORT = Integer.parseInt(System.getenv().getOrDefault("RUNNER_PORT", "8592"));
+    private static final String HOST = System.getenv().getOrDefault("RUNNER_HOST", "0.0.0.0");
     private static final long TIMEOUT_MS = 3000;
+    // Each program's output is kept up to this size; the rest is read and dropped.
+    private static final int MAX_OUTPUT_BYTES = 64 * 1024;
+    // One stuck request must not hold up the others.
+    private static final int WORKER_THREADS = 4;
 
     public static void main(String[] args) throws Exception {
 
         HttpServer server = HttpServer.create(
-                new InetSocketAddress("0.0.0.0", PORT),
+                new InetSocketAddress(HOST, PORT),
                 0
         );
 
         server.createContext("/java", Runner::runJava);
 
-        server.setExecutor(null);
+        server.setExecutor(Executors.newFixedThreadPool(WORKER_THREADS));
 
         System.out.println("Java runner listening on port " + PORT);
 
@@ -71,29 +78,12 @@ public class Runner {
             Files.writeString(javaFile, code);
 
             // Compile
-            Process compileProcess = new ProcessBuilder(
-                    "javac",
-                    javaFile.toString()
-            )
-                    .directory(tempDir.toFile())
-                    .redirectErrorStream(true)
-                    .start();
+            Result compiled = execute(
+                    new ProcessBuilder("javac", javaFile.toString())
+                            .directory(tempDir.toFile())
+            );
 
-            boolean compileFinished =
-                    compileProcess.waitFor(
-                            TIMEOUT_MS,
-                            TimeUnit.MILLISECONDS
-                    );
-
-            String compileOutput =
-                    new String(
-                            compileProcess.getInputStream().readAllBytes(),
-                            StandardCharsets.UTF_8
-                    );
-
-            if (!compileFinished) {
-                compileProcess.destroyForcibly();
-
+            if (!compiled.finished()) {
                 sendResponse(
                         exchange,
                         200,
@@ -103,42 +93,28 @@ public class Runner {
                 return;
             }
 
-            if (compileProcess.exitValue() != 0) {
+            if (compiled.exitCode() != 0) {
                 sendResponse(
                         exchange,
                         200,
-                        jsonOutput("Compilation error:\n" + compileOutput)
+                        jsonOutput("Compilation error:\n" + compiled.output())
                 );
 
                 return;
             }
 
             // Run
-            Process runProcess = new ProcessBuilder(
-                    "java",
-                    "-cp",
-                    tempDir.toString(),
-                    className
-            )
-                    .directory(tempDir.toFile())
-                    .redirectErrorStream(true)
-                    .start();
+            Result ran = execute(
+                    new ProcessBuilder(
+                            "java",
+                            "-cp",
+                            tempDir.toString(),
+                            className
+                    )
+                            .directory(tempDir.toFile())
+            );
 
-            boolean finished =
-                    runProcess.waitFor(
-                            TIMEOUT_MS,
-                            TimeUnit.MILLISECONDS
-                    );
-
-            String output =
-                    new String(
-                            runProcess.getInputStream().readAllBytes(),
-                            StandardCharsets.UTF_8
-                    );
-
-            if (!finished) {
-                runProcess.destroyForcibly();
-
+            if (!ran.finished()) {
                 sendResponse(
                         exchange,
                         200,
@@ -155,7 +131,7 @@ public class Runner {
             sendResponse(
                     exchange,
                     200,
-                    jsonOutput(output)
+                    jsonOutput(ran.output())
             );
 
         } catch (Exception e) {
@@ -174,6 +150,75 @@ public class Runner {
                 cleanup(tempDir);
             }
         }
+    }
+
+    private record Result(boolean finished, int exitCode, String output) {
+    }
+
+    // Runs one process for at most TIMEOUT_MS and never waits on it past that:
+    // - stdin is closed at once, so a program that reads input gets end-of-input
+    //   instead of waiting forever;
+    // - the output is read on its own thread, so the wait below can end while
+    //   the program is still running or printing;
+    // - on timeout the process and anything it started are killed.
+    private static Result execute(ProcessBuilder builder)
+            throws IOException, InterruptedException {
+
+        Process process = builder.redirectErrorStream(true).start();
+
+        process.getOutputStream().close();
+
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        AtomicBoolean truncated = new AtomicBoolean(false);
+
+        Thread reader = new Thread(() -> {
+            byte[] buffer = new byte[8192];
+
+            try (InputStream in = process.getInputStream()) {
+                int count;
+
+                while ((count = in.read(buffer)) != -1) {
+                    synchronized (captured) {
+                        int room = MAX_OUTPUT_BYTES - captured.size();
+
+                        if (count > room) {
+                            truncated.set(true);
+                        }
+
+                        if (room > 0) {
+                            captured.write(buffer, 0, Math.min(count, room));
+                        }
+                    }
+                }
+            } catch (IOException ignored) {
+                // the process was killed while we were reading
+            }
+        });
+
+        reader.setDaemon(true);
+        reader.start();
+
+        boolean finished = process.waitFor(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+
+        if (!finished) {
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
+            process.destroyForcibly();
+            process.waitFor(1, TimeUnit.SECONDS);
+        }
+
+        reader.join(1000);
+
+        String output;
+
+        synchronized (captured) {
+            output = captured.toString(StandardCharsets.UTF_8);
+        }
+
+        if (truncated.get()) {
+            output += "\n[Output cut off at " + (MAX_OUTPUT_BYTES / 1024) + " KB.]";
+        }
+
+        return new Result(finished, finished ? process.exitValue() : -1, output);
     }
 
     private static String extractClassName(String code) {

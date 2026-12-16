@@ -95,6 +95,7 @@ class AiProviderClientTest {
         when(response.body()).thenReturn("{\"error\":{\"message\":\"bad request\"}}");
         assertFalse(assertThrows(AiProviderFailure.class, () -> client.generate(AiProvider.gemini, "key", "prompt")).isOperational());
     }
+    @SuppressWarnings("unchecked")
     @Test void timeoutFallsBackAndInterruptStopsWithoutLeakingCause() throws Exception {
         when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
             .thenThrow(new HttpTimeoutException("fake-secret"));
@@ -139,8 +140,8 @@ class AiProviderClientTest {
         verify(http, times(2)).send(requests.capture(), any());
         var normal = requestJson(requests.getAllValues().get(0));
         var compact = requestJson(requests.getAllValues().get(1));
-        assertEquals(512, normal.path("max_completion_tokens").asInt());
-        assertEquals(480, compact.path("max_completion_tokens").asInt());
+        assertEquals(704, normal.path("max_completion_tokens").asInt());
+        assertEquals(720, compact.path("max_completion_tokens").asInt());
         assertEquals(1, normal.path("messages").size());
         assertEquals("unchanged prompt", compact.path("messages").path(1).path("content").asText());
         assertTrue(compact.path("messages").path(0).path("content").asText().contains("Preserve every required field"));

@@ -30,6 +30,12 @@ Follow the API exchange from session creation through server evaluation and game
 
 One pairing covers the trail, so the game can request later station checks without pairing again. Before running any local command, the agent must require both explicit student confirmation and its own confirmation that the requested station maps to predefined checks. Pairing is not blanket approval. This approval gate belongs to the local agent and is not enforced by the Spring API. The agent must not accept executable commands from the server.
 
+After a failed check the agent keeps watching that one station: it re-runs only the failed predefined checks and submits the station's evidence again when an answer changes, which is the `FAILED --> VERIFIED` transition below. The student's request for that station covers these re-runs. Watching ends when the station passes, the game asks about another station, or 30 minutes go by, and `--no-watch` turns it off. The agent does not read shell history or keystrokes.
+
+Each failed `CheckResult` carries a `detail` (the general fix) and a `reason` (what was wrong in this student's evidence: command not found, timed out, the first line of the error, or the unexpected answer). Credentials inside URLs are removed by the agent and again by `ToolchainStationRules`.
+
+After pairing, the agent opens the student's own shell with a status bar under it. Its wording, station names and settings live in `src/main/resources/data/toolchain-terminal.json`, served by `ToolchainTerminalService`; edit that file, not the agent. It is display text only and never holds commands for the agent to run. `{station}`, `{passed}`, `{total}`, `{label}`, `{reason}`, `{folder}` and `{shell}` are filled in by the agent, and a message without an `icon` shows the spinner. Roles are the `$terminal-*` colors in the pages repository's SASS.
+
 Pairing codes and agent tokens are credentials: only their hashes are stored, and raw values must not be logged or shared. Their configured lifetimes are described below. The earlier macOS zsh shell helper is separate; it observes selected commands in an interactive shell but does not pair with the game or report station results.
 
 ### Pairing and station-check architecture
@@ -184,6 +190,7 @@ The package follows the Spring MVC and persistence pattern used by the rest of t
 | POST | `/api/cs-pathway/chat` | Ask the Station Helper (Gemini) a question | Signed-in account |
 | POST | `/api/toolchain/sessions` | Start an agent session and issue a pairing code | Signed-in account |
 | POST | `/api/toolchain/pair` | Exchange a one-time code for a scoped agent token | Pairing code |
+| GET | `/api/toolchain/terminal` | Text and settings of the agent's terminal, from `data/toolchain-terminal.json` | Public |
 | POST | `/api/toolchain/sessions/{sessionId}/check` | Tell the paired agent which station to check | Session owner |
 | GET | `/api/toolchain/sessions/{sessionId}/next` | Agent reads the current station request | Scoped agent token |
 | POST | `/api/toolchain/sessions/{sessionId}/results` | Agent submits check evidence | Scoped agent token |

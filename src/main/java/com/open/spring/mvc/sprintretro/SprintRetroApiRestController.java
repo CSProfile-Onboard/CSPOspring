@@ -36,8 +36,9 @@ import com.open.spring.mvc.sprintretro.SprintRetroTemplate.Template;
 /**
  * REST API for sprint reflections under /api/sprint-retros.
  *
- * Everyone signed in lists sprints, reads the Ground 0 template, and reads and saves their own
- * reflection and growth; the account comes from the JWT cookie. Teachers and admins also create,
+ * Everyone signed in lists the sprints they can reflect on (every-class sprints and their own
+ * classes'), reads the Ground 0 template, and reads and saves their own reflection and growth; the
+ * account comes from the JWT cookie. Teachers and admins also create,
  * edit and delete sprints, list students per sprint, read any student's reflection and growth,
  * and save their ranks and comments on it.
  */
@@ -45,12 +46,15 @@ import com.open.spring.mvc.sprintretro.SprintRetroTemplate.Template;
 @RequestMapping("/api/sprint-retros")
 public class SprintRetroApiRestController {
 
-    /** Response of GET /api/sprint-retros; canManage tells the page to show the teacher tools. */
-    public record SprintList(boolean canManage, List<SprintView> sprints) {
+    /**
+     * Response of GET /api/sprint-retros. canManage tells the page to show the teacher tools,
+     * classes lists the classes a sprint can be for, and yourClasses the caller's own classes.
+     */
+    public record SprintList(boolean canManage, List<SprintView> sprints, List<String> classes, List<String> yourClasses) {
     }
 
-    /** Body of POST and PUT /api/sprint-retros; endDate is optional. */
-    public record SprintRequest(String name, LocalDate startDate, LocalDate endDate) {
+    /** Body of POST and PUT /api/sprint-retros; endDate is optional, and course is empty for every class. */
+    public record SprintRequest(String name, LocalDate startDate, LocalDate endDate, String course) {
     }
 
     /** Body of PUT /api/sprint-retros/calendar: the sprints in the school calendar. */
@@ -65,10 +69,12 @@ public class SprintRetroApiRestController {
         this.personRepository = personRepository;
     }
 
-    /** GET /api/sprint-retros - every sprint in date order. */
+    /** GET /api/sprint-retros - the sprints the caller can reflect on, in date order (every sprint for a teacher). */
     @GetMapping
     public SprintList sprints(@AuthenticationPrincipal UserDetails user) {
-        return new SprintList(SprintRetroService.isTeacher(caller(user)), service.sprints());
+        Person person = caller(user);
+        return new SprintList(SprintRetroService.isTeacher(person), service.sprintsFor(person),
+                service.classNames(), service.classesOf(person));
     }
 
     /** GET /api/sprint-retros/template - the Ground 0 items, rank scales and questions. */
@@ -80,7 +86,7 @@ public class SprintRetroApiRestController {
     /** POST /api/sprint-retros - creates a sprint; teachers and admins only, 400 on invalid input. */
     @PostMapping
     public SprintView create(@AuthenticationPrincipal UserDetails user, @RequestBody SprintRequest request) {
-        return service.createSprint(teacher(user), request.name(), request.startDate(), request.endDate());
+        return service.createSprint(teacher(user), request.name(), request.startDate(), request.endDate(), request.course());
     }
 
     /** PUT /api/sprint-retros/calendar - makes the stored sprints match the school calendar; teachers and admins only. */
@@ -89,12 +95,12 @@ public class SprintRetroApiRestController {
         return service.syncCalendar(teacher(user), request.sprints());
     }
 
-    /** PUT /api/sprint-retros/{id} - renames or re-dates a sprint; teachers and admins only. */
+    /** PUT /api/sprint-retros/{id} - renames, re-dates or changes the class of a sprint; teachers and admins only. */
     @PutMapping("/{id}")
     public ResponseEntity<SprintView> update(@AuthenticationPrincipal UserDetails user, @PathVariable Long id,
             @RequestBody SprintRequest request) {
         teacher(user);
-        return found(service.updateSprint(id, request.name(), request.startDate(), request.endDate()));
+        return found(service.updateSprint(id, request.name(), request.startDate(), request.endDate(), request.course()));
     }
 
     /** DELETE /api/sprint-retros/{id} - 204 when deleted, 409 when students have reflected on it; teachers and admins only. */

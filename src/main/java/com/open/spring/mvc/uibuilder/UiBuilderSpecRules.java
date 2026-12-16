@@ -150,7 +150,7 @@ public class UiBuilderSpecRules {
             return issues;
         }
         checkStructure((ObjectNode) spec, issues);
-        Iterator<Map.Entry<String, JsonNode>> fields = spec.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = spec.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();
@@ -281,7 +281,7 @@ public class UiBuilderSpecRules {
             return;
         }
         String nodeId = textOf(node.get("id"));
-        Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();
@@ -302,7 +302,7 @@ public class UiBuilderSpecRules {
         if (!cell.isObject()) {
             return;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = cell.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = cell.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             if ("blocks".equals(entry.getKey()) && entry.getValue().isArray()) {
@@ -317,7 +317,7 @@ public class UiBuilderSpecRules {
 
     /** The fields of a settings object (or the page object): each top-level key names the field. */
     private void walkFields(JsonNode object, String nodeId, Mode mode, List<Issue> issues) {
-        Iterator<Map.Entry<String, JsonNode>> fields = object.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = object.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             walk(entry.getValue(), entry.getKey(), Place.ANYWHERE, new Where(nodeId, entry.getKey()), mode, issues);
@@ -379,7 +379,7 @@ public class UiBuilderSpecRules {
         }
         if (value.isObject()) {
             Place inside = "snapshot".equals(key) ? Place.SNAPSHOT : Place.ANYWHERE;
-            Iterator<Map.Entry<String, JsonNode>> fields = value.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = value.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 walk(entry.getValue(), entry.getKey(), inside, where, mode, issues);
@@ -389,7 +389,7 @@ public class UiBuilderSpecRules {
                     : "items".equals(key) && place == Place.SNAPSHOT ? Place.SNAPSHOT_ITEM : null;
             for (JsonNode element : value) {
                 if (inElement != null && element.isObject()) {
-                    Iterator<Map.Entry<String, JsonNode>> fields = element.fields();
+                    Iterator<Map.Entry<String, JsonNode>> fields = element.properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> entry = fields.next();
                         walk(entry.getValue(), entry.getKey(), inElement, where, mode, issues);
@@ -657,7 +657,7 @@ public class UiBuilderSpecRules {
         if (!item.isObject()) {
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = item.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = item.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             JsonNode value = field.getValue();

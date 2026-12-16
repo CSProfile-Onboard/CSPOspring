@@ -1,6 +1,7 @@
 package com.open.spring.mvc.toolchain;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -49,7 +50,7 @@ class ToolchainSessionServiceTest {
     void setUp() {
         MockitoAnnotations.openMocks(this);
         clock = new MutableClock(NOW);
-        service = new ToolchainSessionService(repository, new ToolchainStationRules("opencs/pages"), clock, PAIRING_CODE_LIFETIME, AGENT_TOKEN_LIFETIME);
+        service = new ToolchainSessionService(repository, new ToolchainStationRules("opencs/pages", List.of("linux"), Duration.ofHours(24)), clock, PAIRING_CODE_LIFETIME, AGENT_TOKEN_LIFETIME);
 
         when(repository.save(any(ToolchainSessionEntity.class))).thenAnswer(invocation -> {
             ToolchainSessionEntity row = invocation.getArgument(0);
@@ -143,6 +144,21 @@ class ToolchainSessionServiceTest {
         assertEquals(3, result.checks().size());
         assertTrue(result.checks().get(0).passed());
         assertTrue(result.checks().get(1).detail().contains("user.name"));
+    }
+
+    @Test
+    void linuxAgentMustShowAnUpdatedSystemAtTheFirstStation() {
+        StartResponse started = service.start("toby", "terminal-town-gate");
+        PairResponse paired = service.pair(started.pairingCode());
+
+        StationView result = service.submitResults(started.sessionId().toString(), "Bearer " + paired.agentToken(),
+                new ResultsRequest("linux", null, List.of(
+                        new CheckEvidence("working-folder", 0, "/home/toby/opencs/pages"),
+                        new CheckEvidence("pages-clone", 0, "/home/toby/opencs/pages"))));
+
+        assertEquals(ToolchainSessionEntity.FAILED, result.status());
+        assertEquals("apt-lists-refreshed", result.checks().get(0).id());
+        assertFalse(result.checks().get(0).passed());
     }
 
     @Test

@@ -56,10 +56,7 @@ class AssignmentOutputBudgetRoutingTest {
         var author = student(1L, "student");
         submission.setSubmitter(author);
         submission.setContent(content);
-        when(router.generate(anyString(), same(author), eq(2))).thenReturn("""
-            {"score":0.9,"quality":3,"feedback":"Some work done.",
-             "hacks":[{"hack":"Hack #1","score":0.5},{"hack":"Hack #2","score":0.5}]}
-            """);
+        when(router.generate(anyString(), same(author), eq(2))).thenReturn(SixBandGradingFixtures.twoHacks());
         assertEquals("graded", grader.grade(submission).status());
         verify(router).generate(contains(WORK), same(author), eq(2));
     }

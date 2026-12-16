@@ -1,0 +1,43 @@
+{
+  "title": "Toolchain Trail",
+  "maxPanelWidth": 78,
+  "silentSeconds": 120,
+  "spinner": { "frames": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", "perSecond": 5 },
+  "leaveHint": "exit to leave",
+  "welcome": [
+    { "text": "✓ Paired. This terminal is connected to your game.", "role": "success", "bold": true },
+    {},
+    { "text": "It is still your normal terminal, so type commands as usual." },
+    { "text": "The bar at the bottom shows what the game sees." },
+    {},
+    { "label": "Folder", "text": "{folder}" },
+    { "label": "Shell", "text": "{shell}" },
+    { "label": "Leave", "text": "type exit (the agent keeps running)" }
+  ],
+  "goodbye": {
+    "running": "You left the Toolchain Trail terminal. The agent is still running. To open it again: bash scripts/toolchain_agent.sh --terminal",
+    "gone": "You left the Toolchain Trail terminal. Choose Pair a new agent in the game, then run: bash scripts/toolchain_agent.sh"
+  },
+  "links": {
+    "starting": { "role": "warning", "headline": "Connecting to the game", "hint": "This takes a few seconds." },
+    "offline": { "role": "warning", "headline": "Lost contact with the server, retrying", "hint": "Check your internet connection." },
+    "silent": { "role": "error", "icon": "✗", "headline": "The agent is not answering", "hint": "Choose Pair a new agent in the game, then run: bash scripts/toolchain_agent.sh" },
+    "ended": { "role": "error", "icon": "✗", "headline": "This pairing has ended", "hint": "Choose Pair a new agent in the game, then run: bash scripts/toolchain_agent.sh" },
+    "stopped": { "role": "error", "icon": "✗", "headline": "The agent is stopped", "hint": "Choose Pair a new agent in the game, then run: bash scripts/toolchain_agent.sh" },
+    "connected": { "role": "success", "icon": "●", "headline": "Connected to the game", "hint": "Type commands like normal. Results show up here and in the game." }
+  },
+  "stationStatuses": {
+    "CHECKING": { "role": "accent", "headline": "Checking {station}", "hint": "Type commands like normal. Results show up here and in the game." },
+    "VERIFIED": { "role": "success", "icon": "✓", "headline": "{station} verified", "hint": "Go back to the game for the next station." },
+    "FAILED": { "role": "warning", "icon": "●", "headline": "{station}: {passed}/{total} checks passed", "hint": "To fix: {label}: {reason}" }
+  },
+  "stationNames": {
+    "terminal-town-gate": "Terminal Town Gate",
+    "compiler-canyon-forge": "Compiler Canyon Forge",
+    "editor-isle-tower": "Editor Isle Tower",
+    "git-village-hall": "Git Village Hall",
+    "github-gateway-arch": "GitHub Gateway Arch",
+    "build-bridge": "Build Bridge",
+    "integration-summit": "Integration Summit"
+  }
+}

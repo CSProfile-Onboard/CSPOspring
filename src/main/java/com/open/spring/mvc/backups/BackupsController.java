@@ -43,8 +43,6 @@ import com.open.spring.mvc.person.Person;
 import com.open.spring.mvc.person.PersonJpaRepository;
 import com.open.spring.mvc.groups.Groups;
 import com.open.spring.mvc.groups.GroupsJpaRepository;
-import com.open.spring.mvc.bank.Bank;
-import com.open.spring.mvc.bank.BankJpaRepository;
 
 import jakarta.servlet.http.HttpServletResponse;
 import javax.sql.DataSource;
@@ -94,16 +92,12 @@ public class BackupsController {
     @Autowired
     private GroupsJpaRepository groupsRepository;
 
-    @Autowired
-    private BankJpaRepository bankRepository;
-
     // Configuration for API endpoints and their corresponding directories
     private final List<BackupEndpoint> endpoints = Arrays.asList(
         new BackupEndpoint("/api/people/bulk/extract", "person"),
         new BackupEndpoint("/api/groups/bulk/extract", "groups"),
         new BackupEndpoint("/api/tinkle/bulk/extract", "tinkle"),
-        new BackupEndpoint("/api/calendar/events", "calendar"),
-        new BackupEndpoint("/bank/bulk/extract", "bank")
+        new BackupEndpoint("/api/calendar/events", "calendar")
     );
 
     // ========== FULL DATABASE BACKUP ENDPOINTS ==========
@@ -411,24 +405,6 @@ public class BackupsController {
                     groupsList.add(groupMap);
                 }
                 jsonResponse = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(groupsList);
-            } else if ("/bank/bulk/extract".equals(endpoint.getPath())) {
-                List<Bank> bankList = bankRepository.findAll();
-                List<Map<String, Object>> bankDtos = new ArrayList<>();
-                for (Bank bank : bankList) {
-                    Map<String, Object> dto = new HashMap<>();
-                    dto.put("id", bank.getId());
-                    dto.put("username", bank.getUsername());
-                    dto.put("uid", bank.getUid());
-                    dto.put("balance", bank.getBalance());
-                    dto.put("loanAmount", bank.getLoanAmount());
-                    dto.put("dailyInterestRate", bank.getDailyInterestRate());
-                    dto.put("riskCategory", bank.getRiskCategory());
-                    if (bank.getPerson() != null) {
-                        dto.put("personId", bank.getPerson().getId());
-                    }
-                    bankDtos.add(dto);
-                }
-                jsonResponse = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(bankDtos);
             } else {
                 throw new RuntimeException("Unknown endpoint: " + endpoint.getPath());
             }

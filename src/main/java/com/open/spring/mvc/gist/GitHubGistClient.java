@@ -7,8 +7,10 @@ import org.springframework.http.*;
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.*;
+import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.core5.util.Timeout;
 
 @Service
@@ -16,10 +18,12 @@ public class GitHubGistClient {
     private final RestTemplate rest;
     public GitHubGistClient() {
         var timeout = Timeout.ofSeconds(10);
-        var config = RequestConfig.custom().setConnectTimeout(timeout).setResponseTimeout(timeout)
+        var config = RequestConfig.custom().setResponseTimeout(timeout)
             .setConnectionRequestTimeout(timeout).build();
-        rest = new RestTemplate(new HttpComponentsClientHttpRequestFactory(
-            HttpClients.custom().setDefaultRequestConfig(config).disableRedirectHandling().build()));
+        var connections = PoolingHttpClientConnectionManagerBuilder.create()
+            .setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(timeout).build()).build();
+        rest = new RestTemplate(new HttpComponentsClientHttpRequestFactory(HttpClients.custom()
+            .setConnectionManager(connections).setDefaultRequestConfig(config).disableRedirectHandling().build()));
     }
     GitHubGistClient(RestTemplate rest) { this.rest = rest; }
     public String validateIdentity(String token) {

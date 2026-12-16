@@ -1,0 +1,17 @@
+# The Galène video server, on this server or one of its own (docs/calls-deployment.md). From the repo:
+#   docker compose --env-file .env -f galene/docker-compose.yml up -d --build
+# Only the values below reach the container, not the rest of .env.
+services:
+  galene:
+    image: ocs_galene
+    build: .
+    # Video needs thousands of UDP ports, so use the host's network. nginx reaches it on 127.0.0.1:8443.
+    network_mode: host
+    environment:
+      GALENE_KEY: ${GALENE_KEY:-}
+      GALENE_URL: ${GALENE_URL:-}
+      GALENE_TURN: ${GALENE_TURN:-}
+      GALENE_ALLOW_ORIGIN: ${GALENE_ALLOW_ORIGIN:-}
+    ulimits:
+      nofile: 65536
+    restart: unless-stopped

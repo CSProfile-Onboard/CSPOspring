@@ -8,6 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Proxy;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -16,11 +19,15 @@ import java.util.NoSuchElementException;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.open.spring.mvc.push.PushNotificationService;
 import com.open.spring.mvc.push.PushSubscriptionJpaRepository;
+import com.open.spring.mvc.reactions.MessageReactionService;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.open.spring.mvc.person.Person;
@@ -33,6 +40,8 @@ class DirectMessageServiceTest {
     private List<DirectMessageReadState> readStates;
     private List<UnreadMessageCount> unreadRows;
     private int readStateSaves;
+    private List<SentFrame> sentFrames;
+    private TestClock clock;
     private Person alice;
     private Person bob;
     private Person carol;
@@ -47,6 +56,8 @@ class DirectMessageServiceTest {
         readStates = new ArrayList<>();
         unreadRows = List.of();
         readStateSaves = 0;
+        sentFrames = new ArrayList<>();
+        clock = new TestClock(Instant.parse("2026-11-26T19:42:00Z"));
 
         DirectMessageConversationJpaRepository conversationRepository = repositoryStub(
             DirectMessageConversationJpaRepository.class,
@@ -124,6 +135,9 @@ class DirectMessageServiceTest {
                     .filter(state -> state.getConversation() == arguments[0]
                         && state.getPerson().getId().equals(((Person) arguments[1]).getId()))
                     .findFirst();
+                case "findByConversation" -> readStates.stream()
+                    .filter(state -> state.getConversation() == arguments[0])
+                    .toList();
                 case "save" -> {
                     DirectMessageReadState state = (DirectMessageReadState) arguments[0];
                     if (!readStates.contains(state)) {
@@ -136,7 +150,7 @@ class DirectMessageServiceTest {
             }
         );
 
-        // A real SimpMessagingTemplate over a no-op channel, so postMessage can broadcast.
+        // A real SimpMessagingTemplate over a recording channel, so we can see what was broadcast where.
         // Push is unconfigured here (no VAPID keys), so notifyPerson is a no-op.
         PushNotificationService pushNotificationService = new PushNotificationService(
                 repositoryStub(PushSubscriptionJpaRepository.class, (methodName, arguments) -> {
@@ -144,7 +158,13 @@ class DirectMessageServiceTest {
                 }),
                 new ObjectMapper(), "", "", "");
         service = new DirectMessageService(conversationRepository, messageRepository, readStateRepository,
-                new SimpMessagingTemplate((message, timeout) -> true), pushNotificationService);
+                new SimpMessagingTemplate((message, timeout) -> {
+                    sentFrames.add(new SentFrame(
+                        SimpMessageHeaderAccessor.getDestination(message.getHeaders()), message.getPayload()));
+                    return true;
+                }), pushNotificationService,
+                org.mockito.Mockito.mock(MessageReactionService.class));
+        service.setClock(clock);
     }
 
     @Test
@@ -360,6 +380,218 @@ class DirectMessageServiceTest {
         assertThrows(IllegalArgumentException.class, () -> service.searchMessages(alice, null));
         assertThrows(IllegalArgumentException.class,
             () -> service.searchMessages(alice, "x".repeat(DirectMessageService.MAX_SEARCH_LENGTH + 1)));
+    }
+
+    @Test
+    void typingGoesToTheStatusTopicAndNotTheMessageTopic() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+
+        assertTrue(service.typing(conversation, alice));
+
+        assertEquals(1, sentFrames.size());
+        SentFrame frame = sentFrames.get(0);
+        assertEquals("/topic/dm/1/status", frame.destination());
+        assertEquals(DirectMessageStatusEvent.typing(1L, "alice", "alice"), frame.payload());
+        assertTrue(framesOn("/topic/dm/1").isEmpty());
+    }
+
+    @Test
+    void aSecondTypingSignalInsideTwoSecondsIsDroppedButOneAtTwoSecondsGoesThrough() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+
+        assertTrue(service.typing(conversation, alice));
+        clock.advanceMillis(1999);
+        assertFalse(service.typing(conversation, alice));
+        assertEquals(1, sentFrames.size());
+
+        // The dropped signal did not restart the window: 2000 ms after the first one is allowed.
+        clock.advanceMillis(1);
+        assertTrue(service.typing(conversation, alice));
+        assertEquals(2, sentFrames.size());
+    }
+
+    @Test
+    void oneTypistsLimitDoesNotBlockAnotherPersonOrAnotherChat() {
+        DirectMessageConversation withBob = service.getOrCreateConversation(alice, List.of(bob));
+        DirectMessageConversation withCarol = service.getOrCreateConversation(alice, List.of(carol));
+
+        assertTrue(service.typing(withBob, alice));
+        assertTrue(service.typing(withBob, bob));
+        assertTrue(service.typing(withCarol, alice));
+        assertFalse(service.typing(withBob, alice));
+        assertEquals(3, sentFrames.size());
+    }
+
+    @Test
+    void theTypingThrottleForgetsStaleEntriesOnceTheMapIsLarge() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+        for (long id = 100; id < 100 + 1001; id++) {
+            service.typing(conversation, person(id, "user" + id));
+        }
+        clock.advanceMillis(61_000);
+
+        service.typing(conversation, alice);
+
+        Map<?, ?> signals = (Map<?, ?>) ReflectionTestUtils.getField(service, "lastTypingSignal");
+        assertEquals(1, signals.size());
+    }
+
+    @Test
+    void stoppingAfterTypingSendsOneStoppedFrameOnTheStatusTopicAndLetsTheNextTypingThrough() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+        assertTrue(service.typing(conversation, alice));
+
+        assertTrue(service.stoppedTyping(conversation, alice));
+
+        List<SentFrame> frames = framesOn("/topic/dm/1/status");
+        assertEquals(2, frames.size());
+        assertEquals(DirectMessageStatusEvent.stoppedTyping(1L, "alice", "alice"), frames.get(1).payload());
+        assertTrue(framesOn("/topic/dm/1").isEmpty());
+        // Inside the throttle window, but the stop forgot the last signal, so typing again shows at once.
+        clock.advanceMillis(100);
+        assertTrue(service.typing(conversation, alice));
+    }
+
+    @Test
+    void aStopWithNoTypingBeforeItTellsNobody() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+
+        assertFalse(service.stoppedTyping(conversation, alice));
+        assertTrue(service.typing(conversation, alice));
+        assertTrue(service.stoppedTyping(conversation, alice));
+        assertFalse(service.stoppedTyping(conversation, alice));
+
+        assertEquals(2, sentFrames.size());
+    }
+
+    @Test
+    void sendingAMessageEndsTypingSoTheNextKeystrokeShowsAtOnce() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+        assertTrue(service.typing(conversation, alice));
+        service.postMessage(conversation, alice, "hello");
+        clock.advanceMillis(100);
+
+        assertTrue(service.typing(conversation, alice));
+        // Nothing to stop after the send: the message itself told everyone.
+        sentFrames.clear();
+        service.postMessage(conversation, alice, "again");
+        assertFalse(service.stoppedTyping(conversation, alice));
+        assertTrue(framesOn("/topic/dm/1/status").stream()
+            .noneMatch(frame -> frame.payload() instanceof DirectMessageStatusEvent event
+                && DirectMessageStatusEvent.STOPPED_TYPING.equals(event.type())));
+    }
+
+    @Test
+    void markingReadBroadcastsOneReadEventWithTheMessageIdAndTime() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+        service.postMessage(conversation, alice, "hello");
+        sentFrames.clear();
+        clock.set(Instant.parse("2026-11-26T19:45:00Z"));
+
+        service.markRead(conversation, bob);
+
+        List<SentFrame> frames = framesOn("/topic/dm/1/status");
+        assertEquals(1, frames.size());
+        assertEquals(DirectMessageStatusEvent.read(1L, "bob", "bob", 1L, "2026-11-26T19:45:00Z"),
+            frames.get(0).payload());
+        assertEquals(Instant.parse("2026-11-26T19:45:00Z"), readStateFor(conversation, bob).getLastReadAt());
+        assertTrue(framesOn("/topic/dm/1").isEmpty());
+    }
+
+    @Test
+    void theReadEventWaitsForTheSaveToCommit() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+        service.postMessage(conversation, alice, "hello");
+        sentFrames.clear();
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.markRead(conversation, bob);
+            assertTrue(sentFrames.isEmpty());
+
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            assertEquals(1, framesOn("/topic/dm/1/status").size());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    void markingReadWithNothingNewBroadcastsNothing() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+        service.postMessage(conversation, alice, "hello");
+        service.markRead(conversation, bob);
+        sentFrames.clear();
+        Instant firstReadAt = readStateFor(conversation, bob).getLastReadAt();
+        clock.advanceMillis(60_000);
+
+        service.markRead(conversation, bob);
+
+        assertTrue(sentFrames.isEmpty());
+        assertEquals(firstReadAt, readStateFor(conversation, bob).getLastReadAt());
+    }
+
+    @Test
+    void readMarkersListEveryoneExceptTheViewerWithNullsForPeopleWhoReadNothing() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob, carol));
+        service.postMessage(conversation, alice, "hello all");
+        service.markRead(conversation, bob);
+
+        List<DirectMessageService.ReadMarker> markers = service.readMarkers(conversation, alice);
+
+        assertEquals(List.of(
+            new DirectMessageService.ReadMarker("bob", "bob", 1L, "2026-11-26T19:42:00Z"),
+            new DirectMessageService.ReadMarker("carol", "carol", null, null)), markers);
+    }
+
+    @Test
+    void aReadMarkerSavedBeforeReadTimesExistedHasNoTime() {
+        DirectMessageConversation conversation = service.getOrCreateConversation(alice, List.of(bob));
+        DirectMessageReadState oldRow = new DirectMessageReadState(conversation, bob);
+        oldRow.setLastReadMessageId(7L);
+        readStates.add(oldRow);
+
+        assertEquals(List.of(new DirectMessageService.ReadMarker("bob", "bob", 7L, null)),
+            service.readMarkers(conversation, alice));
+    }
+
+    private List<SentFrame> framesOn(String destination) {
+        return sentFrames.stream().filter(frame -> destination.equals(frame.destination())).toList();
+    }
+
+    private record SentFrame(String destination, Object payload) {
+    }
+
+    /** A clock the test moves by hand, so the typing throttle is deterministic. */
+    private static final class TestClock extends Clock {
+        private Instant now;
+
+        TestClock(Instant start) {
+            this.now = start;
+        }
+
+        void set(Instant instant) {
+            this.now = instant;
+        }
+
+        void advanceMillis(long millis) {
+            this.now = now.plusMillis(millis);
+        }
+
+        @Override
+        public java.time.ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
     }
 
     private DirectMessageReadState readStateFor(DirectMessageConversation conversation, Person person) {

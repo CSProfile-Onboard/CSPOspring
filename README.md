@@ -92,6 +92,14 @@ Java 21 or higher is requirement using VSCode tooling.
 person.default-password=${DEFAULT_PASSWORD:DefaultPassword123!}
 ```
 
+- Video calls are off by default (`calls.enabled=false`), so a server without a Galène server is unchanged. To turn them on, set `GALENE_URL`, `GALENE_KEY` and `GALENE_TURN` and `calls.enabled=true` in `.env`. The steps, and every calls setting with its default, are in [docs/calls-deployment.md](docs/calls-deployment.md).
+
+```text
+calls.enabled=false
+calls.galene.url=${GALENE_URL:}
+calls.galene.key=${GALENE_KEY:}
+```
+
 - Modify `application.properties` ports to be unique for your indivdual project.
 
 ```text
@@ -178,10 +186,10 @@ jwt.cookie.secure=false
 jwt.cookie.same-site=Lax
 
 # Reference Points (optional - defaults exist in application.properties)
-GEMINI_API_URL=https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent
-GROQ_SERVER=https://api.groq.com/openai/v1/chat/completions
-PAGES_BOT_UID=pages-bot
-PAGES_BOT_EMAIL=pages-bot@example.com
+# GEMINI_API_URL=https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent
+# GROQ_SERVER=https://api.groq.com/openai/v1/chat/completions
+# PAGES_BOT_UID=pages-bot
+# PAGES_BOT_EMAIL=pages-bot@example.com
 
 # Shared AI API keys (required only for the corresponding system AI features)
 GEMINI_API_KEY=your-gemini-api-key-here
@@ -189,7 +197,7 @@ GEMINI_API_KEY=your-gemini-api-key-here
 GROQ_API_KEY=your-groq-key-here
 # Model ID available to your Groq accounts, used by personal and system requests
 # Optional override; this is also the application.properties default
-GROQ_GRADING_MODEL=llama-3.1-8b-instant
+# GROQ_GRADING_MODEL=llama-3.1-8b-instant
 
 # Keys/Tokens (required only for the corresponding features)
 # GitHub Reference Points
@@ -207,9 +215,11 @@ PAGES_BOT_PASSWORD=replace-with-a-strong-local-password
 # spring.mail.password=your-app-password
 
 # S3 Bucket Defaults
+# buket name can be in application.properties, and commented out value here shows opportunity for override
 AWS_BUCKET_NAME=my-bucket
 AWS_ACCESS_KEY_ID=local-access-key
 AWS_SECRET_ACCESS_KEY=local-secret-key-change-me
+# region can be in application.properties, and commented out value here shows opportunity for override
 AWS_REGION=us-east-2
 # if developing locally, set the endoint heree
 # AWS_S3_ENDPOINT=http://localhost:9000
@@ -218,7 +228,16 @@ AWS_REGION=us-east-2
 # "Notify my phone" button on /dm stays hidden. Generate: python3 scripts/push_vapid_keys.py
 PUSH_VAPID_PUBLIC_KEY=
 PUSH_VAPID_PRIVATE_KEY=
+# The PUSH subject mailto should be in application properties to avoid errors, override can be shown here and commented out
 PUSH_VAPID_SUBJECT=mailto:admin@opencodingsociety.com
+
+# Video calls (optional), on a Galène server (MIT). Calls are off without these.
+# Setup: docs/calls-deployment.md. Make the key with:
+#   openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+# GALENE_URL=https://galene.opencodingsociety.com
+# GALENE_KEY=
+# GALENE_TURN=<public IP>:1194
+# calls.enabled=true
 ```
 
 ### Personal AI keys and grading

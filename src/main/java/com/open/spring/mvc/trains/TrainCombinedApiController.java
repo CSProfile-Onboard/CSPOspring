@@ -53,7 +53,7 @@ public class TrainCombinedApiController {
             repository.save(company);
         }
 
-        TrainCompany company = repository.getById(id);
+        TrainCompany company = repository.getReferenceById(id);
         
         ResponseEntity<TrainCompany> responseEntity = new ResponseEntity<TrainCompany>(company, HttpStatus.OK);
         return responseEntity;
@@ -70,7 +70,7 @@ public class TrainCombinedApiController {
             return responseEntity;
         }
 
-        TrainCompany company = repository.getById(id);
+        TrainCompany company = repository.getReferenceById(id);
 
         if(!trainRepository.existsByCompanyId(company.getId())){
             Train train = Train.createTrain(); //creates an empty train with a randomized type/color
@@ -96,7 +96,7 @@ public class TrainCombinedApiController {
             return responseEntity;
         }
 
-        TrainCompany company = repository.getById(id);
+        TrainCompany company = repository.getReferenceById(id);
 
         if(!trainStationRepository.existsById(company.getId())){
             TrainStation trainStation = new TrainStation();
@@ -116,7 +116,7 @@ public class TrainCombinedApiController {
             trainStationRepository.save(trainStation);
         }
         
-        TrainStation trainStation = trainStationRepository.getById(company.getId());
+        TrainStation trainStation = trainStationRepository.getReferenceById(company.getId());
 
         ResponseEntity<TrainStation> responseEntity = new ResponseEntity<TrainStation>(trainStation, HttpStatus.OK);
         return responseEntity;
@@ -153,7 +153,7 @@ public class TrainCombinedApiController {
             return responseEntity;
         }
 
-        TrainCompany company = repository.getById(id);
+        TrainCompany company = repository.getReferenceById(id);
 
         if(!trainRepository.existsByCompanyId(company.getId())){
             ResponseEntity<Train> responseEntity = new ResponseEntity<Train>(HttpStatus.FAILED_DEPENDENCY);
@@ -165,7 +165,7 @@ public class TrainCombinedApiController {
             return responseEntity; 
         }
        
-        Train train =  trainRepository.getById(trainId);
+        Train train =  trainRepository.getReferenceById(trainId);
 
         ResponseEntity<Train> responseEntity = new ResponseEntity<Train>(train, HttpStatus.OK);
         return responseEntity;
@@ -201,7 +201,7 @@ public class TrainCombinedApiController {
         @Override
         public void run(){
             waitForPreviousThread();
-            TrainCompany company = repository.getById(id);
+            TrainCompany company = repository.getReferenceById(id);
             //Float balance = company.getBalance();
             //if(balance<deltaBalance){
                 //return;
@@ -251,7 +251,7 @@ public class TrainCombinedApiController {
         @Override
         public void run(){
             waitForPreviousThread();
-            TrainCompany company = repository.getById(this.companyId);
+            TrainCompany company = repository.getReferenceById(this.companyId);
             Train train = Train.createTrain();
             train.setTrainColor(this.trainColor);
             train.setTrainType(this.trainType);

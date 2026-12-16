@@ -50,8 +50,10 @@ class AssignmentAiGradingRunnerSelectionTest {
         });
         github.start();
         when(router.generate(anyString(), isNull(), anyInt()))
-                .thenReturn("{\"score\": 0.8, \"quality\": 3, \"feedback\": \"Good.\", "
-                        + "\"hacks\": [{\"hack\": \"Popcorn Hack 1\", \"score\": 0.9}, {\"hack\": \"Popcorn Hack 2\", \"score\": 0}]}");
+                .thenAnswer(call -> call.<Integer>getArgument(2) == 0 ? SixBandGradingFixtures.completeAssignment()
+                    : SixBandGradingFixtures.response(.55, java.util.List.of(
+                    SixBandGradingFixtures.component("Popcorn Hack 1",1,.9),
+                    SixBandGradingFixtures.component("Popcorn Hack 2",0,0))));
     }
 
     @AfterEach
@@ -87,11 +89,11 @@ class AssignmentAiGradingRunnerSelectionTest {
                         + "{\"hack\":\"Popcorn Hack 2\",\"weight\":1,\"instructions\":\"Print 4 to 6\"}]"));
 
         String prompt = sentPrompt();
-        assertTrue(prompt.contains("A hack the submission does not attempt scores 0."));
+        assertTrue(prompt.contains("including unattempted components"));
         assertTrue(prompt.contains("Not submitted: \"Popcorn Hack #2\" (hack-2)."));
-        // The server combines the hack scores by weight: (0.9 + 0) / 2 of 1 point.
+        // Internal total (0.9 + 0) / 2 maps to the minimum final band.
         assertEquals("graded", result.status());
-        assertEquals(0.45, result.grade(), 0.001);
+        assertEquals(0.55, result.grade(), 0.001);
     }
 
     @Test

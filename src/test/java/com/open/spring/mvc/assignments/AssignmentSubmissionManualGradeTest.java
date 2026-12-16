@@ -53,6 +53,9 @@ class AssignmentSubmissionManualGradeTest {
     @Mock
     private SubmissionAiGrader aiGrader;
 
+    @Mock
+    private AssignmentSubmissionHistoryService historyService; // no lesson feedback missing by default
+
     private AssignmentSubmissionAPIController controller;
     private Person creator;
     private Person mort;
@@ -71,6 +74,7 @@ class AssignmentSubmissionManualGradeTest {
         ReflectionTestUtils.setField(controller, "groupRepo", groupRepo);
         ReflectionTestUtils.setField(controller, "gradingService", gradingService);
         ReflectionTestUtils.setField(controller, "aiGrader", aiGrader);
+        ReflectionTestUtils.setField(controller, "historyService", historyService);
         ReflectionTestUtils.setField(controller, "assignmentAuthorizationService", new AssignmentAuthorizationService());
 
         creator = student(1L, "creator-uid");

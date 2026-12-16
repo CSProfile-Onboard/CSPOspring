@@ -48,6 +48,10 @@ Content-Type: application/json
   "pairingCode": "{{startToolchainSession.response.body.$.pairingCode}}"
 }
 
+### Agent loads the text of its terminal (public)
+
+GET {{baseUrl}}/api/toolchain/terminal
+
 ### 4. Agent polls for the station used to start the session
 
 # @name pollToolchainAgent

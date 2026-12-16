@@ -52,7 +52,7 @@ public class SlackControllerTest {
 
         ResponseEntity<Object> response = slackController.listSlackMessages(null, null, null, null, 100);
 
-        assertEquals(200, response.getStatusCodeValue());
+        assertEquals(200, response.getStatusCode().value());
         assertNotNull(response.getBody());
 
         List<?> body = (List<?>) response.getBody();

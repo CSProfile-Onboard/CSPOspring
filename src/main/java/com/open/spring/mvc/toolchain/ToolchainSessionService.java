@@ -177,7 +177,7 @@ public class ToolchainSessionService {
         List<Evidence> evidence = request.checks().stream()
                 .map(item -> item == null ? null : new Evidence(item.id(), item.exitCode(), truncate(item.output())))
                 .toList();
-        List<CheckResult> results = stationRules.evaluate(session.getStationId(), evidence);
+        List<CheckResult> results = stationRules.evaluate(session.getStationId(), request.os(), evidence);
         boolean verified = !results.isEmpty() && results.stream().allMatch(CheckResult::passed);
         session.setStatus(verified ? ToolchainSessionEntity.VERIFIED : ToolchainSessionEntity.FAILED);
         session.setAgentOs(KNOWN_OS.contains(request.os()) ? request.os() : null);

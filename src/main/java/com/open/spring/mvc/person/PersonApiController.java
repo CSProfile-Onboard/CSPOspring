@@ -79,6 +79,23 @@ public class PersonApiController {
     @Value("${person.default-password}")
     private String defaultPassword;
 
+    /** Roles that may see anyone's grades; every other account sees only its own. */
+    @Value("${person.grade-viewer-roles:}")
+    private List<String> gradeViewerRoles;
+
+    private void hideOthersGrades(Authentication authentication, List<Person> people) {
+        boolean seesAll = authentication.getAuthorities().stream()
+        .anyMatch(held -> gradeViewerRoles.contains(held.getAuthority()));
+        if (seesAll) {
+            return;
+        }
+        for (Person person : people) {
+            if (!authentication.getName().equals(person.getUid())) {
+                person.setGradesJson(new ArrayList<>());
+            }
+        }
+    }
+
     /**
      * Retrieves a Person entity by current user of JWT token.
      * 
@@ -124,9 +141,7 @@ public class PersonApiController {
             return ResponseEntity.notFound().build();
         }
 
-        if (!authentication.getName().equals(person.getUid()) && !authentication.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN") || a.getAuthority().equals("ROLE_TEACHER"))) {
-            person.setGradesJson(null);
-        }
+        hideOthersGrades(authentication, List.of(person));
 
         return ResponseEntity.ok(person);
     }
@@ -250,10 +265,13 @@ public class PersonApiController {
      *         NOT_FOUND status if not found.
      */
     @GetMapping("/person/{id}")
-    public ResponseEntity<Person> getPerson(@PathVariable long id) {
+    public ResponseEntity<Person> getPerson(Authentication authentication, @PathVariable long id) {
         Optional<Person> optional = repository.findById(id);
         if (optional.isPresent()) { // Good ID
             Person person = optional.get(); // value from findByID
+
+            hideOthersGrades(authentication, List.of(person));
+
             return new ResponseEntity<>(person, HttpStatus.OK); // OK HTTP response: status code, headers, and body
         }
         // Bad ID
@@ -477,7 +495,6 @@ public class PersonApiController {
         person.setRoles(new ArrayList<>(List.of(defaultRole.getName())));
 
         // Non-critical feature entities should be created lazily in their own flows.
-        person.setBanks(null);
         person.setTimeEntries(null);
 
         try {
@@ -525,9 +542,11 @@ public class PersonApiController {
      * @throws JsonProcessingException
      */
     @GetMapping("/people")
-    public ResponseEntity<?> getPeople() throws JsonProcessingException {
+    public ResponseEntity<?> getPeople(Authentication authentication) throws JsonProcessingException {
         // Fetch the data from the repository into a variable
         List<Person> people = repository.findAllByOrderByNameAsc();
+
+        hideOthersGrades(authentication, people);
 
         // Return the variable in the ResponseEntity
         return new ResponseEntity<>(people, HttpStatus.OK);
@@ -542,7 +561,7 @@ public class PersonApiController {
      * @throws JsonProcessingException
      */
     @GetMapping("/people/page/{personId}")
-    public ResponseEntity<?> getPeoplePage(@PathVariable int personId, @RequestParam int pageSize)
+    public ResponseEntity<?> getPeoplePage(@PathVariable int personId, @RequestParam int pageSize, Authentication authentication)
             throws JsonProcessingException {
         List<Person> allPeople = repository.findAllByOrderByNameAsc();
         int total = allPeople.size();
@@ -551,6 +570,8 @@ public class PersonApiController {
         int end = Math.min(start + pageSize, total);
 
         List<Person> pageData = allPeople.subList(start, end);
+
+        hideOthersGrades(authentication, pageData);
 
         // Build paging URLs
         String baseUrl = "/api/people/page/";
@@ -654,12 +675,14 @@ public class PersonApiController {
      *         search term.
      */
     @PostMapping(value = "/people/search", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<Object> personSearch(@RequestBody final Map<String, String> map) {
+    public ResponseEntity<Object> personSearch(Authentication authentication, @RequestBody final Map<String, String> map) {
         // extract term from RequestEntity
         String term = (String) map.get("term");
 
         // JPA query to filter on term
         List<Person> list = repository.findByNameContainingIgnoreCaseOrEmailContainingIgnoreCase(term, term);
+
+        hideOthersGrades(authentication, list);
 
         // return resulting list and status, error checking should be added
         return new ResponseEntity<>(list, HttpStatus.OK);
@@ -916,12 +939,10 @@ public class PersonApiController {
             // Iterate through each key in the incoming stats
             for (String key : stat_map.keySet()) {
                 // Extract the stats for this key from the incoming stats
-                Map<String, Object> incomingStats = (Map<String, Object>) stat_map.get(key);
+                Map<String, Object> attributeMap = asObjectMap(stat_map.get(key));
 
                 // Extract the date and attributes from the incoming stats
-                String date = (String) incomingStats.get("date");
-                Map<String, Object> attributeMap = new HashMap<>(incomingStats);
-                attributeMap.remove("date");
+                String date = (String) attributeMap.remove("date");
 
                 // New key test.
                 if (!existingStats.containsKey(key)) {
@@ -933,9 +954,10 @@ public class PersonApiController {
                 if (existingStats.get(key).containsKey(date)) { // Existing date, update the attributes
                     // Make a map inside of existingStats to hold the current attributes for the
                     // date
-                    Map<String, Object> existingAttributes = (Map<String, Object>) existingStats.get(key).get(date);
+                    Map<String, Object> existingAttributes = asObjectMap(existingStats.get(key).get(date));
                     // Combine the existing attributes with these new attributes
                     existingAttributes.putAll(attributeMap);
+                    existingStats.get(key).put(date, existingAttributes);
                 } else { // New date, add the new date and attributes
                     existingStats.get(key).put(date, attributeMap);
                 }
@@ -952,6 +974,13 @@ public class PersonApiController {
         return new ResponseEntity<>(HttpStatus.NOT_FOUND);
     }
 
+    /** Copies a JSON object into a typed map; its keys are always strings. */
+    private static Map<String, Object> asObjectMap(Object json) {
+        Map<String, Object> map = new HashMap<>();
+        ((Map<?, ?>) json).forEach((name, value) -> map.put((String) name, value));
+        return map;
+    }
+
     /**
      * Search for people by name or email.
      * 
@@ -960,8 +989,11 @@ public class PersonApiController {
      *         search query.
      */
     @GetMapping("/people/search")
-    public ResponseEntity<List<Person>> searchPeople(@RequestParam("query") String query) {
+    public ResponseEntity<List<Person>> searchPeople(Authentication authentication, @RequestParam("query") String query) {
         List<Person> people = repository.findByNameContainingIgnoreCaseOrEmailContainingIgnoreCase(query, query);
+        
+        hideOthersGrades(authentication, people);
+        
         return new ResponseEntity<>(people, HttpStatus.OK);
     }
 }

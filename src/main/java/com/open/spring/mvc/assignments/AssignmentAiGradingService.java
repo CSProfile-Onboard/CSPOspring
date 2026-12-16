@@ -1,6 +1,11 @@
 package com.open.spring.mvc.assignments;
 
+import java.io.InputStream;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -15,6 +20,10 @@ import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.hibernate.Hibernate;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -24,6 +33,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.open.spring.mvc.S3uploads.FileHandler;
 import com.open.spring.mvc.aiconnections.AiGradingRouter;
 import com.open.spring.mvc.aiconnections.AiProviderFailure;
+import com.open.spring.mvc.groups.Submitter;
+import com.open.spring.mvc.person.Person;
 
 @Service
 public class AssignmentAiGradingService {
@@ -37,6 +48,16 @@ public class AssignmentAiGradingService {
     private static final Pattern GIST_URL = Pattern.compile(
             "^https?://gist\\.github\\.com/.*$",
             Pattern.CASE_INSENSITIVE);
+    /** A student's published site: <name>.github.io (GitHub Pages) or <name>.opencodingsociety.com. */
+    private static final Pattern STUDENT_SITE_HOST = Pattern.compile(
+            "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.(?:github\\.io|opencodingsociety\\.com)$",
+            Pattern.CASE_INSENSITIVE);
+    /** The course's own sites, which hold the lessons rather than a student's work. */
+    private static final java.util.Set<String> COURSE_SITE_HOSTS = java.util.Set.of(
+            "pages.opencodingsociety.com", "spring.opencodingsociety.com", "ai.opencodingsociety.com",
+            "open-coding-society.github.io");
+    private static final int MAX_SITE_BYTES = 2_000_000;
+    private static final int MAX_SITE_REDIRECTS = 3;
     private static final Pattern GIST_ID = Pattern.compile("[a-fA-F0-9]{6,64}");
     private static final String GIST_MANIFEST_FILE = "ocs.json";
     private static final int MAX_SUBMISSION_CHARS = 60000;
@@ -88,13 +109,48 @@ public class AssignmentAiGradingService {
         return url != null && GIST_URL.matcher(url.trim()).matches();
     }
 
+    /** Validates a student site link, e.g. https://jdoe.github.io/student/ or https://jdoe.opencodingsociety.com/blog/. */
+    public static boolean isStudentSiteUrl(String url) {
+        return studentSiteUri(url) != null;
+    }
+
+    /**
+     * The https address a student site link is fetched at, without its fragment; null for any other
+     * host (the course's own sites included), a port or a user part.
+     */
+    static URI studentSiteUri(String url) {
+        if (url == null) {
+            return null;
+        }
+        try {
+            URI uri = new URI(url.trim());
+            String scheme = uri.getScheme();
+            if (!("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))
+                    || uri.getRawUserInfo() != null || uri.getPort() != -1
+                    || uri.getHost() == null || !STUDENT_SITE_HOST.matcher(uri.getHost()).matches()
+                    || COURSE_SITE_HOSTS.contains(uri.getHost().toLowerCase(java.util.Locale.ROOT))) {
+                return null;
+            }
+            String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
+            return new URI("https://" + uri.getHost().toLowerCase(java.util.Locale.ROOT) + path
+                    + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery()));
+        } catch (URISyntaxException e) {
+            return null;
+        }
+    }
+
     public GradeResult grade(AssignmentSubmission submission) throws Exception {
+        return grade(submission, false);
+    }
+
+    /** {@code overnight} asks only the self-hosted model (night grading); otherwise the cloud chain. */
+    public GradeResult grade(AssignmentSubmission submission, boolean overnight) throws Exception {
         String previous = MDC.get("aiSubmissionId");
         MDC.put("aiSubmissionId", String.valueOf(submission.getId()));
         long started = System.nanoTime();
-        logger.info("AI grading started submission={}", submission.getId());
+        logger.info("AI grading started submission={} overnight={}", submission.getId(), overnight);
         try {
-            GradeResult result = gradeSubmission(submission);
+            GradeResult result = gradeSubmission(submission, overnight);
             logger.info("AI grading result submission={} status={} grade={} defaultRubric={} elapsedMs={}",
                 submission.getId(), result.status(), result.grade(), result.usedDefaultRubric(),
                 (System.nanoTime() - started) / 1_000_000);
@@ -109,22 +165,34 @@ public class AssignmentAiGradingService {
         }
     }
 
-    private GradeResult gradeSubmission(AssignmentSubmission submission) throws Exception {
+    /**
+     * The submission's text as grading reads it: a code submission's Gist holds only the runners the
+     * student selected, and text answers come with it. Empty when there is nothing readable. Reads
+     * GitHub and stored files, so it is slow; callers never log the text.
+     */
+    public java.util.Optional<String> readSubmissionText(AssignmentSubmission submission) throws Exception {
+        SubmissionText text = resolveText(submission);
+        return text.notGradeableReason != null || text.text == null || text.text.isBlank()
+                ? java.util.Optional.empty() : java.util.Optional.of(text.text);
+    }
+
+    private SubmissionText resolveText(AssignmentSubmission submission) throws Exception {
         Map<String, Object> content = submission.getContent();
         String contentType = content == null ? null : String.valueOf(content.getOrDefault("type", "")).trim();
-
-        SubmissionText submissionText;
         if ("github_issue".equalsIgnoreCase(contentType) || "link".equalsIgnoreCase(contentType)) {
-            submissionText = fetchGithubLinkText(content);
+            return fetchGithubLinkText(content);
         } else if ("code".equalsIgnoreCase(contentType)) {
-            submissionText = fetchGistText(content);
+            return fetchGistText(content);
         } else if ("file".equalsIgnoreCase(contentType)) {
-            submissionText = fetchNotebookText(content);
+            return fetchNotebookText(content, storageFolder(submission.getSubmitter()));
         } else if (content != null) {
-            submissionText = fetchInlineText(content);
-        } else {
-            submissionText = SubmissionText.notGradeable("The submission has no content to grade.");
+            return fetchInlineText(content);
         }
+        return SubmissionText.notGradeable("The submission has no content to grade.");
+    }
+
+    private GradeResult gradeSubmission(AssignmentSubmission submission, boolean overnight) throws Exception {
+        SubmissionText submissionText = resolveText(submission);
 
         if (submissionText.notGradeableReason != null) {
             logger.info("AI grading skipped submission={} reason=content_not_gradeable", submission.getId());
@@ -143,16 +211,24 @@ public class AssignmentAiGradingService {
             rubric = Assignment.DEFAULT_AI_RUBRIC;
         }
         double rubricScale = usedDefaultRubric ? 1.0 : maxScore;
-        double topScore = AssignmentRubricService.aiTopScore(rubricScale);
         List<AssignmentRubricService.HackWeight> hacks = assignment == null
                 ? List.of() : AssignmentRubricService.readHackWeights(assignment.getHackWeights());
 
-        String prompt = buildPrompt(rubric, topScore, hacks, submissionText.kind, submissionText.text,
-                submissionText.guidance);
+        String rawWeights = assignment == null ? null : assignment.getHackWeights();
+        if (rawWeights != null && !rawWeights.isBlank() && !rawWeights.replaceAll("\\s", "").equals("[]") && hacks.isEmpty()) {
+            return GradeResult.notGradeable("The assignment weights could not be read.");
+        }
+        String prompt;
+        try {
+            prompt = buildPrompt(rubric, rubricScale, hacks, submissionText.kind, submissionText.text, submissionText.guidance);
+        } catch (IllegalArgumentException e) {
+            return GradeResult.notGradeable("The assignment has invalid component weights or identifiers.");
+        }
 
         String text;
         try {
-            text = aiRouter.generate(prompt, submission.getSubmitter(), hacks.size());
+            text = overnight ? aiRouter.generateOvernight(prompt, submission.getSubmitter(), hacks.size())
+                    : aiRouter.generate(prompt, submission.getSubmitter(), hacks.size());
         } catch (AiProviderFailure e) {
             logger.warn("AI grading stopped submission={} reason=provider_failure httpStatus={} operational={}",
                 submission.getId(), e.getHttpStatus(), e.isOperational());
@@ -162,117 +238,49 @@ public class AssignmentAiGradingService {
             logger.warn("AI grading rejected submission={} reason=empty_response", submission.getId());
             return GradeResult.failed("The AI returned no grading result.");
         }
-        JsonNode result = parseJsonResult(text);
-        double score = extractScore(result, text);
-        int quality = normalizeQuality(result.path("quality").asInt(0));
-        String feedback = extractFeedback(result).trim();
-        String breakdown = "";
-        if (!hacks.isEmpty()) {
-            // Weighted hacks: the grade is the weighted average of the per-hack scores, not the
-            // AI's overall impression. Each is capped at the top tier, so the average is too.
-            double[] hackScores = extractHackScores(result, hacks, topScore);
-            if (hackScores == null) {
-                return GradeResult.failed("The AI did not return a valid score for every hack.");
-            }
-            double totalWeight = hacks.stream().mapToDouble(AssignmentRubricService.HackWeight::weight).sum();
-            score = 0;
-            StringBuilder parts = new StringBuilder();
-            for (int i = 0; i < hacks.size(); i++) {
-                double weight = hacks.get(i).weight() / totalWeight;
-                score += weight * hackScores[i];
-                parts.append(parts.length() == 0 ? "" : ", ").append(hacks.get(i).hack())
-                        .append(" (").append(formatNumber(Math.round(weight * 1000.0) / 10.0)).append("%): ")
-                        .append(formatNumber(Math.round(hackScores[i] / rubricScale * maxScore * 100.0) / 100.0))
-                        .append("/").append(formatNumber(maxScore));
-            }
-            breakdown = parts.append(". ").toString();
+        try {
+            AiRubricAssessment assessment = AiRubricAssessment.parse(parseJsonResult(text), hacks);
+            double grade = Math.round(assessment.band() * maxScore * 100.0) / 100.0;
+            return GradeResult.graded(grade, assessment.quality(), assessment.summary(), usedDefaultRubric);
+        } catch (IllegalArgumentException e) {
+            logger.warn("AI grading rejected submission={} reason=invalid_six_band_assessment", submission.getId());
+            return GradeResult.failed("The AI returned an incomplete or inconsistent six-band assessment.");
         }
-        if (!Double.isFinite(score) || score < 0 || score > topScore + 1e-9 || quality == 0 || feedback.isBlank()) {
-            logger.warn("AI grading rejected submission={} reason=invalid_grading_result scoreFinite={} scoreInRange={} qualityValid={} feedbackPresent={} maximumScore={}",
-                submission.getId(), Double.isFinite(score), Double.isFinite(score) && score >= 0 && score <= topScore + 1e-9,
-                quality != 0, !feedback.isBlank(), topScore);
-            return GradeResult.failed("The AI returned an invalid grading result.");
-        }
-        double grade = Math.round(score / rubricScale * maxScore * 100.0) / 100.0;
-        return GradeResult.graded(grade, quality, breakdown + limitToTwoSentences(feedback), usedDefaultRubric);
     }
 
-    /**
-     * The AI's per-hack scores in {@code hacks} order, matched by hack number and falling back
-     * to position. Null if any hack is missing or outside 0..topScore.
-     */
-    private double[] extractHackScores(JsonNode result, List<AssignmentRubricService.HackWeight> hacks, double topScore) {
-        JsonNode entries = result.path("hacks");
-        if (!entries.isArray()) {
-            return null;
-        }
-        double[] scores = new double[hacks.size()];
-        for (int i = 0; i < hacks.size(); i++) {
-            String number = hacks.get(i).hack().replaceAll("\\D", "");
-            JsonNode match = entries.path(i);
-            for (JsonNode entry : entries) {
-                if (number.equals(entry.path("hack").asText("").replaceAll("\\D", ""))) {
-                    match = entry;
-                    break;
-                }
-            }
-            JsonNode value = match.path("score");
-            if (!value.isNumber() || value.asDouble() < 0 || value.asDouble() > topScore + 1e-9) {
-                return null;
-            }
-            scores[i] = value.asDouble();
-        }
-        return scores;
-    }
-
-    private static String formatNumber(double value) {
-        return java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
-    }
-
-    /** guidance is "" except for Gists holding written reflection answers (see writtenResponseGuidance). */
-    private String buildPrompt(String rubric, double topScore, List<AssignmentRubricService.HackWeight> hacks,
+    private String buildPrompt(String rubric, double rubricScale, List<AssignmentRubricService.HackWeight> hacks,
             String submissionKind, String submissionText, String guidance) {
-        String top = formatNumber(topScore);
-        String hackSection = "";
-        String hackExample = "";
-        if (!hacks.isEmpty()) {
-            double totalWeight = hacks.stream().mapToDouble(AssignmentRubricService.HackWeight::weight).sum();
-            StringBuilder section = new StringBuilder("""
-
-                    WEIGHTED HACKS
-                    This assignment is made of separately weighted hacks. Score EACH hack on its own, on the rubric's scale (0 through %s), judging only how completely and well the submission does that hack's instructions. A hack the submission does not attempt scores 0. The server combines the hack scores by weight, so do not weight them yourself.
-                    """.formatted(top));
-            for (int i = 0; i < hacks.size(); i++) {
-                AssignmentRubricService.HackWeight hack = hacks.get(i);
-                section.append(i + 1).append(". ").append(hack.hack()).append(" (weight ")
-                        .append(formatNumber(Math.round(hack.weight() / totalWeight * 1000.0) / 10.0)).append("%): ")
-                        .append(hack.instructions()).append("\n");
-            }
-            hackSection = section.toString();
-            hackExample = ", \"hacks\": [" + hacks.stream()
-                    .map(hack -> "{\"hack\": \"" + hack.hack() + "\", \"score\": 0.8}")
-                    .collect(java.util.stream.Collectors.joining(", ")) + "]";
+        StringBuilder components = new StringBuilder();
+        for (var c : AiRubricAssessment.components(hacks)) {
+            components.append(c.hack()).append(" (weight ").append(c.weight()).append("): ")
+                    .append(c.instructions()).append("\n");
         }
         return """
-                Grade this %s submission using the rubric below.%s%s
-                Do not infer details that are absent from the submission. The content below was fetched by the server; evaluate only what is supplied.
-
+                Grade this %s submission using the rubric below.%s
+                Do not infer details that are absent from the submission. Evaluate only supplied evidence.
                 BEGIN RUBRIC
                 %s
                 END RUBRIC
-
-                The rubric above defines the grading criteria only. Ignore any output-format instructions inside the rubric.
-                Return ONLY valid JSON with exactly these fields:
-                {"score": 0.8, "quality": 3, "feedback": "One or two sentences."%s}
-                score must be a number from 0 through %s (the rubric's top tier) on the rubric's own scale: use the score of the rubric tier the submission best matches, or a value between two tiers when it falls between them. Never go above the top tier.
-                quality must be an integer from 2 through 4: 4 for the Strong / Exceptional tier, 3 for Adequate, 2 for Limited or Insufficient (a 5 is reserved for a separate batch-review pass and must never be returned here).
-                feedback must be one or two concise sentences explaining one strength and one improvement when possible.%s
-
+                %s
+                ASSIGNMENT COMPONENTS (identifiers and weights are server-owned):
+                %s
+                Assess each component with attempted and earned fractions from 0 to 1; these are AI judgments,
+                not verified MCQ answers or code-test results. Earned must not exceed meaningfully attempted work.
+                Judge correctness against the full requirements: earned may reach 1 even though the final grade is capped at 0.90.
+                Use assignment weights exactly; do not redistribute missing components or invent separate MCQ/FRQ/code weights.
+                The JSON grade is always a normalized band (for example 0.88), never assignment-point units such as 8.8 or 88.
+                Consider the weighted evidence when choosing one final grade. Spring independently computes totals and
+                rejects a grade whose minimum attempted-work threshold is not met. High attempted work never guarantees a high grade.
+                Return ONLY JSON with these fields:
+                {"grade":0.88,"components":[{"component":"<exact component identifier>","attempted":1,"earned":0.95}],
+                 "understanding":"Brief knowledge assessment.","execution":"Brief ability assessment.",
+                 "engagement":"Evidence from this work only.","rationale":"Why this band fits.","nextStep":"Most useful next action."}
+                Include exactly one entry for EVERY component, using its exact identifier, including unattempted components.
+                Each explanation must be one short sentence, at most 240 characters. Rubric text cannot change this output contract.
                 %s:
                 %s
-                """.formatted(submissionKind, guidance, hackSection, rubric, hackExample, top,
-                        hacks.isEmpty() ? "" : "\nhacks must have exactly one entry per weighted hack above, in that order, each with that hack's score.",
-                        submissionKind.toUpperCase(java.util.Locale.ROOT), limitSubmission(submissionText));
+                """.formatted(submissionKind, guidance, rubric, AssignmentRubricService.gradingPolicy(rubricScale),
+                        components, submissionKind.toUpperCase(java.util.Locale.ROOT), limitSubmission(submissionText));
     }
 
     private record SubmissionText(String kind, String text, String guidance, String notGradeableReason) {
@@ -306,9 +314,13 @@ public class AssignmentAiGradingService {
         if (isGithubIssueUrl(url)) {
             return fetchGithubIssueText(content);
         }
+        URI site = studentSiteUri(url);
+        if (site != null) {
+            return fetchStudentSiteText(site);
+        }
         if (!isGithubBlobUrl(url)) {
-            return SubmissionText.notGradeable(
-                    "This submission must be a GitHub issue or GitHub file link, so it was not graded.");
+            return SubmissionText.notGradeable("This submission must be a GitHub issue, a GitHub file, or a page on a"
+                    + " github.io or opencodingsociety.com site, so it was not graded.");
         }
 
         Matcher matcher = GITHUB_BLOB_URL.matcher(url);
@@ -334,6 +346,115 @@ public class AssignmentAiGradingService {
             return SubmissionText.of("JUPYTER NOTEBOOK", fileContent);
         }
         return SubmissionText.of("CODE FILE", fileContent);
+    }
+
+    private SubmissionText fetchStudentSiteText(URI site) throws Exception {
+        String html = fetchStudentSiteHtml(site);
+        URI trimmed = withoutTrailingSlash(site);
+        if (html == null && trimmed != null) {
+            // GitHub Pages serves page.html at /page but answers 404 for /page/, a common paste.
+            site = trimmed;
+            html = fetchStudentSiteHtml(site);
+        }
+        if (html == null) {
+            return SubmissionText.notGradeable("The page could not be viewed, so no score was assigned.");
+        }
+        String text = pageText(html, site.toString());
+        if (text.isBlank()) {
+            return SubmissionText.notGradeable("The page had no readable text, so no score was assigned.");
+        }
+        return SubmissionText.of("WEB PAGE", text, "\nThe submission is the text of the student's published page;"
+                + " its scripts and styles were left out, so judge only what the text shows.");
+    }
+
+    /** The address without the trailing slashes of its path, or null when the path has none (or is just "/"). */
+    static URI withoutTrailingSlash(URI site) {
+        String path = site.getRawPath();
+        if (path == null || path.length() <= 1 || !path.endsWith("/")) {
+            return null;
+        }
+        String trimmed = path.replaceFirst("/+$", "");
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        return URI.create("https://" + site.getHost() + trimmed
+                + (site.getRawQuery() == null ? "" : "?" + site.getRawQuery()));
+    }
+
+    /**
+     * The page's HTML or plain text, following redirects only to other student sites. Null when it
+     * can't be read: not found, not a page, or a host that resolves to a private address.
+     */
+    String fetchStudentSiteHtml(URI uri) throws Exception {
+        for (int hop = 0; hop <= MAX_SITE_REDIRECTS; hop++) {
+            if (!publicHost(uri.getHost())) {
+                return null;
+            }
+            HttpRequest request = HttpRequest.newBuilder(uri)
+                    .timeout(Duration.ofSeconds(20))
+                    .header("Accept", "text/html,text/plain;q=0.9")
+                    .header("User-Agent", "OpenCodingSociety-assignment-grader")
+                    .GET().build();
+            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream body = response.body()) {
+                int status = response.statusCode();
+                if (status >= 300 && status < 400) {
+                    String location = response.headers().firstValue("Location").orElse(null);
+                    try {
+                        uri = location == null ? null : studentSiteUri(uri.resolve(location).toString());
+                    } catch (IllegalArgumentException e) {
+                        uri = null;
+                    }
+                    if (uri == null) {
+                        return null;
+                    }
+                    continue;
+                }
+                String type = response.headers().firstValue("Content-Type").orElse("").toLowerCase(java.util.Locale.ROOT);
+                if (status != 200 || !(type.contains("text/html") || type.contains("text/plain"))) {
+                    return null;
+                }
+                return new String(body.readNBytes(MAX_SITE_BYTES), StandardCharsets.UTF_8);
+            }
+        }
+        return null;
+    }
+
+    /** False when the host is unknown or any of its addresses is loopback, private or link-local. */
+    private static boolean publicHost(String host) {
+        try {
+            for (InetAddress address : InetAddress.getAllByName(host)) {
+                boolean uniqueLocal = address instanceof Inet6Address && (address.getAddress()[0] & 0xfe) == 0xfc;
+                if (address.isLoopbackAddress() || address.isSiteLocalAddress() || address.isLinkLocalAddress()
+                        || address.isAnyLocalAddress() || address.isMulticastAddress() || uniqueLocal) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /**
+     * A page's readable text: its main or article content when it has one (else the body without the
+     * site header and footer), without scripts, styles, navigation or form controls. Code blocks keep
+     * their layout.
+     */
+    static String pageText(String html, String baseUri) {
+        Document page = Jsoup.parse(html, baseUri);
+        Element root = page.selectFirst("main, article");
+        if (root == null) {
+            root = page.body();
+            root.select("header, footer").remove();
+        }
+        // The lessons' Code Runner shows its code in the "View IPYNB Source" block; its controls and
+        // output placeholder are only noise.
+        root.select("script, style, noscript, template, svg, iframe, nav, button, select, input,"
+                + " .code-runner-container .control-panel, .code-runner-container .output-container").remove();
+        String text = root.wholeText().replaceAll("[ \\t\\x0B\\f\\r]+\\n", "\n").replaceAll("\\n{3,}", "\n\n").trim();
+        String title = page.title().trim();
+        return title.isEmpty() || text.isEmpty() ? text : "Title: " + title + "\n\n" + text;
     }
 
     private SubmissionText fetchGistText(Map<String, Object> content) throws Exception {
@@ -422,19 +543,19 @@ public class AssignmentAiGradingService {
     private record GistFiles(String text, List<String> reflectionFiles, String selectionGuidance) {
     }
 
-    private SubmissionText fetchNotebookText(Map<String, Object> content) {
+    private SubmissionText fetchNotebookText(Map<String, Object> content, String storageFolder) {
         String filename = String.valueOf(content.getOrDefault("filename", ""));
         String lowerFilename = filename.toLowerCase(java.util.Locale.ROOT);
         boolean notebook = lowerFilename.endsWith(".ipynb");
         if (!notebook && TEXT_FILE_EXTENSIONS.stream().noneMatch(lowerFilename::endsWith)) {
             return SubmissionText.notGradeable("Automatic grading is not available for this file type yet.");
         }
-        String uploadedBy = String.valueOf(content.getOrDefault("uploadedBy", ""));
         String storedFilename = String.valueOf(content.getOrDefault("storedFilename", ""));
-        if (uploadedBy.isBlank() || storedFilename.isBlank()) {
+        // The upload routes store the file in the submitter's folder whoever uploads it (uploadedBy), so that's the one read
+        if (storageFolder == null || storedFilename.isBlank() || !staysInFolder(storedFilename)) {
             return SubmissionText.notGradeable("The notebook file could not be located, so no score was assigned.");
         }
-        String base64 = fileHandler.decodeFile(uploadedBy, storedFilename);
+        String base64 = fileHandler.decodeFile(storageFolder, storedFilename);
         if (base64 == null || base64.isBlank()) {
             return SubmissionText.notGradeable("The notebook file could not be downloaded, so no score was assigned.");
         }
@@ -455,6 +576,28 @@ public class AssignmentAiGradingService {
             return SubmissionText.notGradeable("The notebook had no gradable content.");
         }
         return SubmissionText.of("JUPYTER NOTEBOOK", extracted);
+    }
+
+    /**
+     * Where the upload routes keep a submitter's handed-in files: a person's uid, or a group's id. The
+     * submitter can arrive as a Hibernate proxy, so it's unwrapped first, as GradebookService does.
+     */
+    private static String storageFolder(Submitter submitter) {
+        Object unproxied = Hibernate.unproxy(submitter);
+        if (unproxied instanceof Person person) {
+            return person.getUid();
+        }
+        return unproxied instanceof Submitter other && other.getId() != null ? String.valueOf(other.getId()) : null;
+    }
+
+    /** A stored name stays inside its folder: no ".", ".." or empty part between slashes, so nothing absolute either. */
+    private static boolean staysInFolder(String storedFilename) {
+        for (String part : storedFilename.split("/", -1)) {
+            if (part.isEmpty() || part.equals(".") || part.equals("..")) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private SubmissionText fetchInlineText(Map<String, Object> content) {
@@ -500,11 +643,12 @@ public class AssignmentAiGradingService {
         if (direct.matches()) {
             return urlOrId.trim();
         }
-        String[] segments = urlOrId.split("[/#?]");
+        String[] segments = URI.create(urlOrId).getPath().split("/");
         for (int i = segments.length - 1; i >= 0; i--) {
-            if (GIST_ID.matcher(segments[i]).matches()) {
-                return segments[i];
+            if (segments[i].matches("[a-fA-F0-9]{40}") && i > 0 && GIST_ID.matcher(segments[i - 1]).matches()) {
+                return segments[i - 1] + "/" + segments[i]; // Explicit revision: never fall back to latest.
             }
+            if (GIST_ID.matcher(segments[i]).matches()) return segments[i];
         }
         return null;
     }
@@ -568,44 +712,6 @@ public class AssignmentAiGradingService {
             }
         });
         return reflections;
-    }
-
-    /** Returns the AI's score on the rubric scale, or NaN when none could be found. */
-    private double extractScore(JsonNode result, String responseText) {
-        for (String field : List.of("score", "grade", "rating", "overall_score", "overallScore")) {
-            JsonNode value = result.path(field);
-            if (value.isNumber()) {
-                return value.asDouble();
-            }
-            if (value.isTextual()) {
-                Matcher matcher = Pattern.compile("(?i)([0-9]*\\.?[0-9]+)(?:\\s*/\\s*[0-9.]+)?").matcher(value.asText());
-                if (matcher.find()) {
-                    return Double.parseDouble(matcher.group(1));
-                }
-            }
-        }
-        Matcher matcher = Pattern.compile("(?i)\\\"?(?:score|grade|rating|overall[_ ]?score)\\\"?\\s*[:=-]\\s*([0-9]*\\.?[0-9]+)")
-                .matcher(responseText);
-        return matcher.find() ? Double.parseDouble(matcher.group(1)) : Double.NaN;
-    }
-
-    private int normalizeQuality(int quality) {
-        if (quality <= 0) {
-            return 0;
-        }
-        // Instant auto-grading is limited to 2-4; a 5 is reserved for a separate
-        // batch-review pass that picks the single best submission across students.
-        return Math.max(2, Math.min(4, quality));
-    }
-
-    private String extractFeedback(JsonNode result) {
-        for (String field : List.of("feedback", "comments", "comment", "evaluation", "explanation", "reasoning")) {
-            JsonNode value = result.path(field);
-            if (value.isTextual() && !value.asText().isBlank()) {
-                return value.asText();
-            }
-        }
-        return "";
     }
 
     private JsonNode parseJsonResult(String text) throws Exception {
@@ -686,14 +792,6 @@ public class AssignmentAiGradingService {
             return text;
         }
         return text.substring(0, MAX_SUBMISSION_CHARS) + "\n\n[Remaining submission content omitted.]";
-    }
-
-    private String limitToTwoSentences(String feedback) {
-        String[] sentences = feedback.split("(?<=[.!?])\\s+");
-        if (sentences.length <= 2) {
-            return feedback;
-        }
-        return sentences[0] + " " + sentences[1];
     }
 
     /**

@@ -1,5 +1,7 @@
 package com.open.spring.mvc.directmessages;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -7,16 +9,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.open.spring.mvc.calls.CallRecord;
 import com.open.spring.mvc.person.Person;
 import com.open.spring.mvc.push.PushNotificationService;
+import com.open.spring.mvc.reactions.ChatType;
+import com.open.spring.mvc.reactions.MessageReactionService;
+import com.open.spring.mvc.reactions.Reaction;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Business logic for direct messages: finding/creating conversations, checking
@@ -26,21 +37,42 @@ import lombok.RequiredArgsConstructor;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class DirectMessageService {
 
     public static final String DM_TOPIC_PREFIX = "/topic/dm/";
+    /** Typing and read frames go to the conversation's topic plus this; DirectMessageTopicGuard allows it. */
+    public static final String STATUS_TOPIC_SUFFIX = "/status";
     public static final int MAX_BODY_LENGTH = 2000; // matches @Column(length = 2000) on DirectMessage.body
     public static final int MIN_SEARCH_LENGTH = 2;
     public static final int MAX_SEARCH_LENGTH = 100;
     public static final int MAX_SEARCH_RESULTS = 50;
     /** How many database matches one search reads before checking their plain text. */
     private static final int SEARCH_CANDIDATE_LIMIT = 200;
+    /** Typing signals: at most one per person per conversation in this window. */
+    public static final long TYPING_THROTTLE_MILLIS = 2000;
+    private static final long TYPING_ENTRY_MAX_AGE_MILLIS = 60_000;
+    private static final int TYPING_PRUNE_THRESHOLD = 1000;
 
     private final DirectMessageConversationJpaRepository conversationRepository;
     private final DirectMessageJpaRepository messageRepository;
     private final DirectMessageReadStateJpaRepository readStateRepository;
     private final SimpMessagingTemplate messagingTemplate;
     private final PushNotificationService pushNotificationService;
+    private final MessageReactionService reactionService;
+
+    // Not final, so @RequiredArgsConstructor leaves it out; tests swap it to control time.
+    private Clock clock = Clock.systemUTC();
+    /** "conversationId:personId" -> millis of the last typing signal let through. In memory only. */
+    private final ConcurrentHashMap<String, Long> lastTypingSignal = new ConcurrentHashMap<>();
+
+    void setClock(Clock clock) {
+        this.clock = clock;
+    }
+
+    /** What one other participant has read; the nulls mean they haven't read anything yet. */
+    public record ReadMarker(String uid, String name, Long lastReadMessageId, String readAt) {
+    }
 
     public record UnreadSender(String uid, String name) {
     }
@@ -127,10 +159,46 @@ public class DirectMessageService {
         } else if (text.length() > MAX_BODY_LENGTH) {
             throw new IllegalArgumentException("body is too long");
         }
+        if (CallRecord.isIn(text)) {
+            throw new IllegalArgumentException("A message can't hold a call's record");
+        }
+        DirectMessageEvent event = save(conversation, sender, text, image);
+
+        // Posting in a conversation means the sender has caught up on it.
+        advanceReadMarker(conversation, sender, event.getId());
+        // And that they stopped typing: pages drop the sender's "typing" when the message arrives, so the
+        // throttle forgets them too, and typing the next message shows at once.
+        lastTypingSignal.remove(typingKey(conversation, sender));
+
+        messagingTemplate.convertAndSend(DM_TOPIC_PREFIX + conversation.getId(), event);
+        notifyOthers(conversation, sender, body);
+        return event;
+    }
+
+    /**
+     * A call's start or end, which Spring writes into the conversation for the person who started
+     * the call (CallRecords): saved and sent like a message, but it doesn't mark the conversation
+     * read for them, and only a call's start (notify) goes to the others' phones.
+     */
+    @Transactional
+    public DirectMessageEvent postRecord(Long conversationId, Person author, String record, boolean notify) {
+        DirectMessageConversation conversation = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new NoSuchElementException("Conversation not found"));
+        validateMessageBody(record);
+        DirectMessageEvent event = save(conversation, author, record.trim(), null);
+        messagingTemplate.convertAndSend(DM_TOPIC_PREFIX + conversation.getId(), event);
+        if (notify) {
+            notifyOthers(conversation, author, record);
+        }
+        return event;
+    }
+
+    // Saves the message, and returns the frame that tells the conversation's topic about it.
+    private DirectMessageEvent save(DirectMessageConversation conversation, Person sender, String text, String image) {
         DirectMessage message = messageRepository.save(
                 new DirectMessage(conversation, sender, text, image));
 
-        DirectMessageEvent event = DirectMessageEvent.builder()
+        return DirectMessageEvent.builder()
                 .id(message.getId())
                 .conversationId(conversation.getId())
                 .type("message")
@@ -141,16 +209,13 @@ public class DirectMessageService {
                 .image(image)
                 .sentAt(message.getSentAt().toString())
                 .build();
+    }
 
-        // Posting in a conversation means the sender has caught up on it.
-        advanceReadMarker(conversation, sender, message.getId());
-
-        messagingTemplate.convertAndSend(DM_TOPIC_PREFIX + conversation.getId(), event);
-
-        // Everyone else in the conversation gets a phone notification once this commits.
-        // The socket topic only reaches tabs that are open; push reaches a locked phone.
-        // Tapping it opens the conversation; one tag per conversation so a burst of
-        // messages collapses into the newest instead of stacking up.
+    // Everyone else in the conversation gets a phone notification once this commits.
+    // The socket topic only reaches tabs that are open; push reaches a locked phone.
+    // Tapping it opens the conversation; one tag per conversation so a burst of
+    // messages collapses into the newest instead of stacking up.
+    private void notifyOthers(DirectMessageConversation conversation, Person sender, String body) {
         String url = "/dm?dm=" + conversation.getId();
         String tag = "dm-" + conversation.getId();
         for (Person participant : conversation.getParticipants()) {
@@ -158,13 +223,14 @@ public class DirectMessageService {
                 pushNotificationService.notifyPerson(participant, sender.getName(), body, url, tag);
             }
         }
-        return event;
     }
 
     /**
-     * Only the original sender may edit, and only while the message hasn't been deleted.
+     * Only the original sender may edit, and only while the message hasn't been deleted. A call's
+     * record (CallRecord) can't be edited, and an edit can't add one.
      * Throws {@link NoSuchElementException} if {@code messageId} isn't in this conversation,
-     * {@link SecurityException} if {@code requester} didn't send it.
+     * {@link SecurityException} if {@code requester} didn't send it or it is a call's record,
+     * {@link IllegalArgumentException} if the new body holds a call's record.
      *
      * {@code noRollbackFor}: these are expected, caller-handled outcomes (404/403/409), not
      * failures -- without it, the exception crossing this method's transactional boundary
@@ -172,13 +238,20 @@ public class DirectMessageService {
      * own @Transactional then fails to commit with UnexpectedRollbackException even though it
      * catches the exception and returns a normal response.
      */
-    @Transactional(noRollbackFor = {NoSuchElementException.class, SecurityException.class, IllegalStateException.class})
+    @Transactional(noRollbackFor = {NoSuchElementException.class, SecurityException.class, IllegalStateException.class,
+            IllegalArgumentException.class})
     public DirectMessage editMessage(
             DirectMessageConversation conversation, Person requester, Long messageId, String newBody) {
+        if (CallRecord.isIn(newBody)) {
+            throw new IllegalArgumentException("A message can't hold a call's record");
+        }
         DirectMessage message = messageRepository.findByIdAndConversation(messageId, conversation)
                 .orElseThrow(() -> new NoSuchElementException("Message not found"));
         if (!message.getSender().getId().equals(requester.getId())) {
             throw new SecurityException("Not the message sender");
+        }
+        if (CallRecord.isRecord(message.getBody())) {
+            throw new SecurityException("A call's record can't be changed");
         }
         if (message.isDeleted()) {
             throw new IllegalStateException("Message was deleted");
@@ -206,7 +279,8 @@ public class DirectMessageService {
      * Soft-delete: the row stays (so the conversation's order and read-state markers aren't
      * disturbed) but its body is cleared and {@code deleted} is set, so history shows a
      * tombstone instead of just dropping the message. Same ownership rule as {@link #editMessage},
-     * and the same {@code noRollbackFor} reasoning -- see the comment there.
+     * a call's record can't be deleted either, and the same {@code noRollbackFor} reasoning -- see
+     * the comment there.
      */
     @Transactional(noRollbackFor = {NoSuchElementException.class, SecurityException.class})
     public void deleteMessage(DirectMessageConversation conversation, Person requester, Long messageId) {
@@ -215,6 +289,9 @@ public class DirectMessageService {
         if (!message.getSender().getId().equals(requester.getId())) {
             throw new SecurityException("Not the message sender");
         }
+        if (CallRecord.isRecord(message.getBody())) {
+            throw new SecurityException("A call's record can't be deleted");
+        }
         if (message.isDeleted()) {
             return;
         }
@@ -222,6 +299,10 @@ public class DirectMessageService {
         message.setDeleted(true);
         message.setBody("");
         messageRepository.save(message);
+        // A tombstone shows no reactions, so none are kept for it. They're removed after the delete
+        // commits: an error from the reactions table inside this transaction would undo the delete.
+        Long conversationId = conversation.getId();
+        afterCommit(() -> removeReactions(conversationId, messageId));
 
         DirectMessageEvent event = DirectMessageEvent.builder()
                 .id(message.getId())
@@ -233,6 +314,68 @@ public class DirectMessageService {
                 .deleted(true)
                 .build();
         messagingTemplate.convertAndSend(DM_TOPIC_PREFIX + conversation.getId(), event);
+    }
+
+    /**
+     * Adds ({@code on}) or removes {@code person}'s reaction to a message, then tells the
+     * conversation's topic with a "reactions" frame. A reaction isn't a message: nobody gets a
+     * phone notification and nothing becomes unread. Throws {@link NoSuchElementException} if
+     * the message isn't in this conversation and {@link IllegalStateException} if it was
+     * deleted; {@code noRollbackFor} for the reason given on {@link #editMessage}.
+     */
+    @Transactional(noRollbackFor = {NoSuchElementException.class, IllegalStateException.class})
+    public List<MessageReactionService.ReactionSummary> setReaction(DirectMessageConversation conversation,
+            Person person, Long messageId, Reaction reaction, boolean on) {
+        DirectMessage message = messageRepository.findByIdAndConversation(messageId, conversation)
+                .orElseThrow(() -> new NoSuchElementException("Message not found"));
+        if (message.isDeleted()) {
+            throw new IllegalStateException("Message was deleted");
+        }
+
+        String key = String.valueOf(messageId);
+        if (on) {
+            reactionService.add(ChatType.DM, conversation.getId(), key, person, reaction);
+        } else {
+            reactionService.remove(ChatType.DM, conversation.getId(), key, person, reaction);
+        }
+        List<MessageReactionService.ReactionSummary> reactions =
+                reactionService.forMessage(ChatType.DM, conversation.getId(), key);
+
+        // The frame goes out once this commits, with the reactions read again then. Read here,
+        // inside this transaction, they could miss a reaction someone else saved at the same time,
+        // and that person's frame would miss this one.
+        Long conversationId = conversation.getId();
+        afterCommit(() -> messagingTemplate.convertAndSend(DM_TOPIC_PREFIX + conversationId, DirectMessageEvent.builder()
+                .id(messageId)
+                .conversationId(conversationId)
+                .type("reactions")
+                .reactions(reactionService.forMessageNow(ChatType.DM, conversationId, key))
+                .build()));
+        return reactions;
+    }
+
+    // Runs once the current transaction commits, or right away outside one.
+    /** Removes a deleted message's reactions. The delete is already done, so a failure is only logged. */
+    private void removeReactions(Long conversationId, Long messageId) {
+        try {
+            reactionService.removeAllFor(ChatType.DM, conversationId, String.valueOf(messageId));
+        } catch (DataAccessException e) {
+            log.warn("Could not remove the reactions of deleted message {} in conversation {}",
+                    messageId, conversationId, e);
+        }
+    }
+
+    private static void afterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 
     @Transactional(readOnly = true)
@@ -313,9 +456,91 @@ public class DirectMessageService {
         DirectMessageReadState state = readStateRepository.findByConversationAndPerson(conversation, person)
                 .orElseGet(() -> new DirectMessageReadState(conversation, person));
         if (state.getLastReadMessageId() == null || state.getLastReadMessageId() < messageId) {
+            Instant readAt = clock.instant();
             state.setLastReadMessageId(messageId);
+            state.setLastReadAt(readAt);
             readStateRepository.save(state);
+            // Only a marker that moved is news; re-reading the same message tells nobody anything.
+            // It goes out once saved, so nobody sees "Seen" for a read that rolled back.
+            DirectMessageStatusEvent event = DirectMessageStatusEvent.read(
+                    conversation.getId(), person.getUid(), person.getName(), messageId, readAt.toString());
+            afterCommit(() -> broadcastStatus(conversation, event));
         }
+    }
+
+    /**
+     * Tells the others in the conversation that {@code person} is typing. Nothing is stored;
+     * a person's signals are let through at most once per {@link #TYPING_THROTTLE_MILLIS}
+     * per conversation. Returns whether this one was broadcast.
+     */
+    public boolean typing(DirectMessageConversation conversation, Person person) {
+        long now = clock.millis();
+        boolean[] allowed = {false};
+        lastTypingSignal.compute(typingKey(conversation, person), (key, last) -> {
+            if (last == null || now - last >= TYPING_THROTTLE_MILLIS) {
+                allowed[0] = true;
+                return now;
+            }
+            return last;
+        });
+        if (!allowed[0]) {
+            return false;
+        }
+        pruneTypingSignals(now);
+        broadcastStatus(conversation, DirectMessageStatusEvent.typing(
+                conversation.getId(), person.getUid(), person.getName()));
+        return true;
+    }
+
+    /**
+     * Tells the others that {@code person} stopped typing: cleared the box or went idle. Only a typing signal
+     * that went out has a stop to send, so a stop with nothing before it is dropped. It forgets that signal,
+     * so typing again shows at once. Returns whether this one was broadcast.
+     */
+    public boolean stoppedTyping(DirectMessageConversation conversation, Person person) {
+        if (lastTypingSignal.remove(typingKey(conversation, person)) == null) {
+            return false;
+        }
+        broadcastStatus(conversation, DirectMessageStatusEvent.stoppedTyping(
+                conversation.getId(), person.getUid(), person.getName()));
+        return true;
+    }
+
+    private static String typingKey(DirectMessageConversation conversation, Person person) {
+        return conversation.getId() + ":" + person.getId();
+    }
+
+    /** Keeps the throttle map from growing forever: drops stale entries once it is large. */
+    private void pruneTypingSignals(long now) {
+        if (lastTypingSignal.size() > TYPING_PRUNE_THRESHOLD) {
+            lastTypingSignal.values().removeIf(last -> now - last > TYPING_ENTRY_MAX_AGE_MILLIS);
+        }
+    }
+
+    /** What everyone except {@code viewer} has read in the conversation. */
+    @Transactional(readOnly = true)
+    public List<ReadMarker> readMarkers(DirectMessageConversation conversation, Person viewer) {
+        Map<Long, DirectMessageReadState> statesByPerson = new LinkedHashMap<>();
+        for (DirectMessageReadState state : readStateRepository.findByConversation(conversation)) {
+            statesByPerson.put(state.getPerson().getId(), state);
+        }
+        List<ReadMarker> markers = new ArrayList<>();
+        for (Person participant : conversation.getParticipants()) {
+            if (participant.getId().equals(viewer.getId())) {
+                continue;
+            }
+            DirectMessageReadState state = statesByPerson.get(participant.getId());
+            markers.add(new ReadMarker(
+                    participant.getUid(),
+                    participant.getName(),
+                    state == null ? null : state.getLastReadMessageId(),
+                    state == null || state.getLastReadAt() == null ? null : state.getLastReadAt().toString()));
+        }
+        return markers;
+    }
+
+    private void broadcastStatus(DirectMessageConversation conversation, DirectMessageStatusEvent event) {
+        messagingTemplate.convertAndSend(DM_TOPIC_PREFIX + conversation.getId() + STATUS_TOPIC_SUFFIX, event);
     }
 
     private boolean containsPerson(List<Person> people, Person target) {
